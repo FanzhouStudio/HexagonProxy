@@ -21,7 +21,6 @@ class Storage {
     QString runtime(const QString &name = {}) const {
         return file("runtime/" + name);
     }
-    QString linuxRoot() const;
     void importLegacy();
 
     bool saveSettings(QString *error = nullptr);

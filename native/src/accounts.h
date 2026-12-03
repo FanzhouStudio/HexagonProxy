@@ -9,6 +9,9 @@ class AccountsService : public QObject {
     HelperRunner helper;
     QJsonObject codexIndex, antigravityIndex, antigravityProxyState;
     bool busy = false;
+    QString activeCodexAction, activeCodexId;
+    QJsonObject codexInspection;
+    QHash<QString, QString> usageErrors;
     QString error;
     QJsonArray codexAccounts() const {
         return codexIndex.value("accounts").toArray();

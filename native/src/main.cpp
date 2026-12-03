@@ -5,7 +5,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setApplicationName("HexagonProxy");
     app.setOrganizationName("FanzhouStudio");
-    app.setApplicationVersion("0.5.4");
+    app.setApplicationVersion("0.6.0");
     app.setQuitOnLastWindowClosed(false);
     try {
         Storage storage(qEnvironmentVariable("HEXAGON_DATA_DIR"), qEnvironmentVariable("HEXAGON_LEGACY_DIR"));
@@ -31,8 +31,6 @@ int main(int argc, char **argv) {
             if (argument.startsWith("--preview=")) {
                 const auto output = argument.mid(10);
                 QTimer::singleShot(350, &window, [&window, output] {
-                    auto nav = window.findChild<QListWidget *>("navigation");
-                    nav->setCurrentRow(5);
                     QTimer::singleShot(150, &window, [&window, output] { window.grab().save(output); });
                 });
             }

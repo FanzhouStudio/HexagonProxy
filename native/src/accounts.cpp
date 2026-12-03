@@ -126,6 +126,8 @@ QString AccountsService::resultMessage(QJsonObject r) {
 }
 void AccountsService::finish(QJsonObject r) {
     busy = false;
+    activeCodexAction.clear();
+    activeCodexId.clear();
     auto text = resultMessage(r);
     emit changed();
     emit message(text, r.value("ok").toBool());
@@ -135,7 +137,7 @@ void AccountsService::callCodex(const QString &action, const QJsonObject &args, 
     QStringList flags = {"-Action", action, "-ActiveHome", activeCodexHome()};
     for (auto it = args.begin(); it != args.end(); ++it)
         flags << "-" + it.key() << it.value().toString();
-    helper.run("windows_codex_profile_helper.ps1", flags, std::move(cb), action == "login" ? 920000 : 120000);
+    helper.run("windows_codex_profile_helper.ps1", flags, std::move(cb), action == "inspect" ? 30000 : 0);
 }
 bool AccountsService::storeCodex(QJsonObject target, QJsonObject info, const QString &name) {
     auto items = codexAccounts();
@@ -191,6 +193,8 @@ void AccountsService::codexAction(const QString &action, const QString &id, cons
         emit message(error, false);
         return;
     }
+    activeCodexAction = action;
+    activeCodexId = id.isEmpty() ? codexSelected() : id;
     busy = true;
     emit changed();
     if (action == "capture") {
@@ -294,13 +298,20 @@ void AccountsService::codexAction(const QString &action, const QString &id, cons
     if (action == "usage" || action == "launch")
         args = {{"CodexHome", codexEntry(id.isEmpty() ? codexSelected() : id).value("snapshot_path")},
                 {"RelatedHomes", relatedHomes(id)}};
-    callCodex(action, args, [this, action, id](QJsonObject r) {
+    callCodex(action, args, [this, action, id = activeCodexId](QJsonObject r) {
+        if (action == "inspect" && r.value("ok").toBool()) {
+            codexInspection = r;
+            r["message"] = "Codex 状态已刷新";
+        }
         if (action == "usage" && r.value("ok").toBool()) {
             auto items = codexAccounts();
+            const auto before = codexIndex;
+            bool found = false;
             for (qsizetype i = 0; i < items.size(); ++i) {
                 auto a = items[i].toObject();
                 if (a.value("id") != id)
                     continue;
+                found = true;
                 if (!sameIdentity(a, r.value("account").toObject())) {
                     r = {{"ok", false}, {"message", "额度返回身份与该账号不一致，原缓存未覆盖"}};
                     break;
@@ -308,9 +319,25 @@ void AccountsService::codexAction(const QString &action, const QString &id, cons
                 a["usage"] = r.value("usage");
                 a["usage_identity"] = r.value("account");
                 items[i] = a;
+                break;
             }
-            codexIndex["accounts"] = items;
-            saveCodex();
+            if (!found)
+                r = {{"ok", false}, {"message", "账号已从列表移除"}};
+            if (r.value("ok").toBool()) {
+                codexIndex["accounts"] = items;
+                if (saveCodex())
+                    r["message"] = "额度已更新";
+                else {
+                    codexIndex = before;
+                    r = {{"ok", false}, {"message", "额度已获取，但缓存保存失败"}};
+                }
+            }
+        }
+        if (action == "usage") {
+            if (r.value("ok").toBool())
+                usageErrors.remove(id);
+            else
+                usageErrors[id] = resultMessage(r);
         }
         finish(r);
     });
@@ -397,10 +424,12 @@ void AccountsService::removeAntigravity(const QString &id) {
     auto quotas = antigravityIndex.value("quotas").toObject();
     quotas.remove(id);
     antigravityIndex["quotas"] = quotas;
-    if (!saveAntigravity())
+    const bool saved = saveAntigravity();
+    if (!saved)
         antigravityIndex = old;
     emit changed();
-    emit message("已删除账号入口，本地登录备份、项目和对话保留", true);
+    if (saved)
+        emit message("已删除账号入口，本地登录备份、项目和对话保留", true);
 }
 void AccountsService::antigravityAction(const QString &action, const QString &id) {
     if (!error.isEmpty()) {
@@ -420,6 +449,7 @@ void AccountsService::antigravityAction(const QString &action, const QString &id
         {"-Action", action, "-Root", root, "-AccountId", id, "-ExePath",
          store.settings.value("antigravity_exe").toString()},
         [this, action, id](QJsonObject r) {
+            const auto original = antigravityIndex;
             if (action == "launch" && r.value("ok").toBool())
                 antigravityIndex["selected"] = id;
             if (action == "quota") {
@@ -442,7 +472,11 @@ void AccountsService::antigravityAction(const QString &action, const QString &id
                 }
                 antigravityIndex["entries"] = entries;
             }
-            saveAntigravity();
+            if (antigravityIndex != original && !saveAntigravity()) {
+                antigravityIndex = original;
+                r["ok"] = false;
+                r["message"] = "账号操作结果未能保存到本机，请检查数据目录后重试。";
+            }
             finish(r);
         },
         0);
@@ -466,6 +500,6 @@ void AccountsService::antigravityProxyAction(const QString &action) {
                    if (r.value("ok").toBool())
                        antigravityProxyState = r;
                    finish(r);
-               });
+               }, action == "inspect" ? 30000 : 0);
 }
 } // namespace hexagon

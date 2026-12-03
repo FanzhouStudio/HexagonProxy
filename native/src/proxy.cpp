@@ -277,6 +277,7 @@ QString ProxyService::controlSecret() const {
 }
 void ProxyService::fail(const QString &m) {
     lastError = m;
+    emit errorOccurred(m);
     emit logged(m);
     emit changed();
 }
@@ -308,6 +309,9 @@ void ProxyService::start(bool useSystemProxy) {
     enableSystemProxyOnConnect = useSystemProxy && !tunEnabled;
     busy = true;
     const auto epoch = ++generation;
+    nodesLoaded = false;
+    nodeRequestPending = false;
+    trafficRequestPending = false;
     lastError.clear();
     emit changed();
     QDir().mkpath(store.runtime());
@@ -338,23 +342,19 @@ void ProxyService::start(bool useSystemProxy) {
         launchPrepared();
 }
 void ProxyService::launchPrepared() {
-    try {
-        for (const auto &name : {"geosite-cn.mrs", "geoip-cn.mrs"}) {
-            const auto target = store.runtime("rules/" + QString(name));
-            if (!QFile::exists(target)) {
-                QString e;
-                const auto data = readBytes(resourcePath("third_party/meta-rules-dat/" + QString(name)));
-                if (data.isEmpty() || !writeBytes(target, data, &e))
-                    throw std::runtime_error(("本地路由资源缺失：" + QString(name) + " " + e).toStdString());
-            }
-        }
-        auto yaml = makeRuntimeProfile(readBytes(store.file("profiles/active.yaml")), store.mixedPort(),
-                                       store.controllerPort(), controlSecret(), tunEnabled,
-                                       readObject(store.file("application_routing.json")));
+    using Prepared = QPair<QByteArray, QString>;
+    auto watcher = new QFutureWatcher<Prepared>(this);
+    connect(watcher, &QFutureWatcher<Prepared>::finished, this, [this, watcher, epoch = generation] {
+        const auto [yaml, failure] = watcher->result();
+        watcher->deleteLater();
+        if (epoch != generation)
+            return;
         QString error;
-        if (!writeBytes(store.runtime("native.yaml"), yaml, &error))
-            throw std::runtime_error(error.toStdString());
-        const auto epoch = generation;
+        if (!failure.isEmpty() || !writeBytes(store.runtime("native.yaml"), yaml, &error)) {
+            busy = false;
+            fail(failure.isEmpty() ? error : failure);
+            return;
+        }
         runProcess(this, corePath(), {"-t", "-d", store.runtime(), "-f", store.runtime("native.yaml")},
                    [this, epoch](int code, QByteArray out, QByteArray err) {
                        if (epoch != generation)
@@ -371,10 +371,25 @@ void ProxyService::launchPrepared() {
                        poll.start();
                        QTimer::singleShot(400, this, &ProxyService::refresh);
                    });
-    } catch (const std::exception &e) {
-        busy = false;
-        fail(QString::fromUtf8(e.what()));
-    }
+    });
+    watcher->setFuture(QtConcurrent::run([rules = store.runtime("rules"), source = store.file("profiles/active.yaml"),
+                                          routing = store.file("application_routing.json"), mixed = store.mixedPort(),
+                                          controller = store.controllerPort(), secret = controlSecret(), tun = tunEnabled]() -> Prepared {
+        try {
+            for (const auto &name : {"geosite-cn.mrs", "geoip-cn.mrs"}) {
+                const auto target = QDir(rules).filePath(name);
+                if (!QFile::exists(target)) {
+                    QString error;
+                    const auto data = readBytes(resourcePath("third_party/meta-rules-dat/" + QString(name)));
+                    if (data.isEmpty() || !writeBytes(target, data, &error))
+                        return {{}, "本地路由资源缺失：" + QString(name) + " " + error};
+                }
+            }
+            return {makeRuntimeProfile(readBytes(source), mixed, controller, secret, tun, readObject(routing)), {}};
+        } catch (const std::exception &e) {
+            return {{}, QString::fromUtf8(e.what())};
+        }
+    }));
 }
 void ProxyService::stop() {
     enableSystemProxyOnConnect = false;
@@ -406,19 +421,32 @@ void ProxyService::request(const QString &endpoint, const QByteArray &method, co
         QUrl(QString("http://127.0.0.1:%1%2").arg(store.controllerPort()).arg(endpoint)), method,
         body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact),
         {{"Authorization", "Bearer " + controlSecret().toUtf8()}, {"Content-Type", "application/json"}},
-        [cb](QByteArray data, QString error) {
-            auto value = QJsonDocument::fromJson(data).object();
-            value["ok"] = error.isEmpty();
-            if (!error.isEmpty())
-                value["message"] = error;
-            cb(value);
+        [this, cb = std::move(cb)](QByteArray data, QString error) {
+            const bool large = data.size() > 64 * 1024;
+            auto parse = [data = std::move(data), error = std::move(error)] {
+                auto value = QJsonDocument::fromJson(data).object();
+                value["ok"] = error.isEmpty();
+                if (!error.isEmpty())
+                    value["message"] = error;
+                return value;
+            };
+            if (!large) {
+                cb(parse());
+                return;
+            }
+            auto watcher = new QFutureWatcher<QJsonObject>(this);
+            connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [watcher, cb] {
+                watcher->deleteLater();
+                cb(watcher->result());
+            });
+            watcher->setFuture(QtConcurrent::run(std::move(parse)));
         });
 }
 void ProxyService::refresh() {
     if (process.state() == QProcess::NotRunning)
         return;
-    request("/version", "GET", {}, [this](QJsonObject v) {
-        if (!wantRunning || process.state() == QProcess::NotRunning)
+    request("/version", "GET", {}, [this, epoch = generation](QJsonObject v) {
+        if (epoch != generation || !wantRunning || process.state() == QProcess::NotRunning)
             return;
         if (!v.value("ok").toBool()) {
             if (++healthFailures > 8) {
@@ -439,19 +467,45 @@ void ProxyService::refresh() {
             }
             emit logged("Mihomo 控制接口已连接");
             emit changed();
-            request("/proxies", "GET", {}, [this](QJsonObject p) {
-                proxies = p.value("proxies").toObject();
-                emit nodesChanged();
-            });
         }
+        if (!nodesLoaded)
+            refreshNodeList();
     });
-    if (connected)
-        request("/connections", "GET", {}, [this](QJsonObject c) {
-            if (c.value("ok").toBool()) {
+    if (connected && !trafficRequestPending) {
+        trafficRequestPending = true;
+        request("/connections", "GET", {}, [this, epoch = generation](QJsonObject c) {
+            if (epoch != generation)
+                return;
+            trafficRequestPending = false;
+            if (connected && c.value("ok").toBool()) {
                 connections = c;
                 emit trafficChanged(c);
             }
         });
+    }
+}
+void ProxyService::refreshNodeList() {
+    if (!connected || nodeRequestPending)
+        return;
+    nodeRequestPending = true;
+    request("/proxies", "GET", {}, [this, epoch = generation](QJsonObject p) {
+        if (epoch != generation)
+            return;
+        nodeRequestPending = false;
+        if (!connected)
+            return;
+        if (!p.value("ok").toBool() || !p.value("proxies").isObject()) {
+            emit nodeListFinished(p.value("message").toString("未收到有效的节点列表"));
+            return;
+        }
+        nodesLoaded = true;
+        auto updated = p.value("proxies").toObject();
+        if (updated != proxies) {
+            proxies = updated;
+            emit nodesChanged();
+        }
+        emit nodeListFinished({});
+    });
 }
 void ProxyService::setMode(const QString &value) {
     if (!QStringList{"rule", "global", "direct"}.contains(value))
@@ -575,6 +629,8 @@ void ProxyService::tryBackup(QStringList candidates, int index, QString group, Q
     });
 }
 bool ProxyService::setSystemProxy(bool enable, QString *error) {
+    if (!enable && !systemEnabled)
+        return true;
     if (enable && !connected) {
         if (error)
             *error = "请先连接代理";

@@ -16,21 +16,18 @@ $crt=Get-ChildItem (Join-Path $redist.FullName 'x64') -Directory -Filter '*.CRT'
 if(-not $crt){throw 'Official Microsoft redistributable CRT directory not found'}
 Copy-Item -Path (Join-Path $crt.FullName '*.dll') -Destination $payload
 $resources=Join-Path $payload 'resources'
-New-Item -ItemType Directory -Force (Join-Path $resources 'scripts/linux'),(Join-Path $resources 'third_party/linux_runtime'),(Join-Path $resources 'third_party/antigravity-proxy'),(Join-Path $resources 'third_party/meta-rules-dat') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $resources 'scripts'),(Join-Path $resources 'third_party/antigravity-proxy'),(Join-Path $resources 'third_party/meta-rules-dat') | Out-Null
 Get-ChildItem (Join-Path $root 'scripts') -Filter '*.ps1' -File | Copy-Item -Destination (Join-Path $resources 'scripts')
-Get-ChildItem (Join-Path $root 'scripts/linux') -Filter '*.sh' -File | Copy-Item -Destination (Join-Path $resources 'scripts/linux')
-foreach($folder in @('linux_runtime','antigravity-proxy','meta-rules-dat')){Get-ChildItem (Join-Path $root ('third_party/'+$folder)) -File | Where-Object Extension -NE '.tmp' | Copy-Item -Destination (Join-Path $resources ('third_party/'+$folder))}
+foreach($folder in @('antigravity-proxy','meta-rules-dat')){Get-ChildItem (Join-Path $root ('third_party/'+$folder)) -File | Where-Object Extension -NE '.tmp' | Copy-Item -Destination (Join-Path $resources ('third_party/'+$folder))}
 foreach($file in @('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md','SOURCE.md')){Copy-Item -LiteralPath (Join-Path $root $file) -Destination $resources}
 Copy-Item -LiteralPath (Join-Path $root 'build/native-toolchain/yaml-cpp/LICENSE') -Destination (Join-Path $resources 'YAML-CPP-LICENSE.txt')
-Copy-Item -LiteralPath (Join-Path $root 'build/native-toolchain/webview2/LICENSE.txt') -Destination (Join-Path $resources 'WEBVIEW2-LICENSE.txt')
 if(Test-Path -LiteralPath (Join-Path $root 'third_party/qt')){Copy-Item -LiteralPath (Join-Path $root 'third_party/qt') -Destination (Join-Path $resources 'third_party') -Recurse}
 $files=@(Get-ChildItem -LiteralPath $payload -File -Recurse | ForEach-Object {[IO.Path]::GetRelativePath($payload,$_.FullName).Replace('\','/')})
 [IO.File]::WriteAllLines((Join-Path $payload 'files.list'),$files,[Text.UTF8Encoding]::new($false))
 $zip=Join-Path $root 'build/native-payload.zip'
 if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip -Force}
-$seven=Join-Path $root 'build/linux-runtime/7zip-full/7z.exe'
 Push-Location -LiteralPath $payload
-try{& $seven a -tzip -mx=1 -y $zip . | Out-Null;if($LASTEXITCODE -ne 0){throw 'Payload ZIP build failed'}}finally{Pop-Location}
+try{& tar.exe -a -cf $zip . | Out-Null;if($LASTEXITCODE -ne 0){throw 'Payload ZIP build failed'}}finally{Pop-Location}
 & $CMakePath -S $root -B (Join-Path $root 'build/native') "-DHEXAGON_PAYLOAD_ZIP=$zip"
 if($LASTEXITCODE -ne 0){throw 'Bootstrap configuration failed'}
 & $CMakePath --build (Join-Path $root 'build/native') --target HexagonProxyBundle --parallel 4

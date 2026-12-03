@@ -2,9 +2,9 @@
 <h1 align="center">HexagonProxy</h1>
 <p align="center">六角恐龙，守护每一次连接 · Windows C++ / Qt Widgets 客户端</p>
 
-HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节点切换、PowerShell / CMD 终端、Codex / Antigravity 账号管理，以及可选的内置 Linux 工作区。
+HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节点切换、PowerShell / CMD 终端、Codex / Antigravity 账号管理。
 
-**0.5.4 使用 C++20 / Qt Widgets。** 窗口按钮直接调用原生窗口接口，各页面保持控件实例，后台进程和网络请求异步执行。旧版 Godot 源码保留在仓库中。
+**0.6.0 使用 C++20 / Qt Widgets。** 窗口按钮直接调用原生窗口接口，各页面保持控件实例，后台进程和网络请求异步执行。旧版 Godot 源码保留在仓库中。
 
 ## 使用
 
@@ -14,7 +14,7 @@ HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节�
 2. 停止代理时选择活动配置，连接后在节点页选择线路、测速、标记备用节点。
 3. 在设置中启用系统代理或 TUN；TUN 需要管理员权限。
 4. Codex 和 Antigravity 页提供添加、切换、刷新登录与额度等操作。登录与切换继续使用本机事务助手；模型额度逐行显示。
-5. HexagonLinux 在软件内提供文件管理和持久终端，安装目录可以自选，系统盘支持 1～10 GB。详见 [工作区说明](docs/linux_workspace.md)。
+5. 在支持的 Windows 系统上，可通过 **设置 → 连接设置 → TCP / BBR2** 启用 BBR2 或恢复 CUBIC。修改需要管理员权限，并会影响使用 Windows Internet TCP 模板的新连接。
 
 原生分享链接解析支持 SS、VMess、VLESS、Trojan、Hysteria2；其他协议和复杂传输配置请使用完整 Mihomo YAML，避免转换丢失字段。代理协议由独立的 Mihomo 内核实现。
 
@@ -26,9 +26,9 @@ HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节�
 
 新版设置和账号索引默认保存在 `%APPDATA%/FanzhouStudio/HexagonProxy`。首次启动从 `%APPDATA%/Godot/app_userdata/HexagonProxy` 导入设置、订阅、分流、命令预设和账号索引，原文件保留。
 
-旧账号快照、Antigravity 共享项目与登录目录、Linux 磁盘继续引用原位置，不通过复制整个账号目录切号。不要删除旧目录中仍被引用的数据。移除账号只移除列表入口，不删除项目和登录备份。
+旧账号快照、Antigravity 共享项目与登录目录继续引用原位置，不通过复制整个账号目录切号。不要删除旧目录中仍被引用的数据。移除账号只移除列表入口，不删除项目和登录备份。
 
-运行新旧客户端时，代理端口和同一虚拟机磁盘不能同时占用；新版会显示具体冲突原因。Linux 目录必须在停止后更改，原磁盘不会因选择新路径而被移动或覆盖。
+运行新旧客户端时，代理端口不能同时占用；新版会显示具体冲突原因。
 
 ## 界面
 
@@ -36,10 +36,9 @@ HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节�
 
 ## 从源码构建
 
-需要 Windows 10/11 x64、Visual Studio C++ 构建工具（含 Windows SDK、CMake、Ninja）、Node.js 24 和 PowerShell 7。Qt 6.10.2、yaml-cpp 0.8.0 和 WebView2 SDK 由脚本下载校验。Linux 资源构建无需 WSL 或 Docker。
+需要 Windows 10/11 x64、Visual Studio C++ 构建工具（含 Windows SDK、CMake、Ninja）、Node.js 24 和 PowerShell 7。Qt 6.10.2 和 yaml-cpp 0.8.0 由脚本下载校验。
 
 ```powershell
-node tools/build_linux_runtime.mjs
 node tools/setup_native_toolchain.mjs
 ./tools/build_native.ps1
 ```
@@ -56,10 +55,10 @@ node tools/setup_native_toolchain.mjs
 
 ## 验证
 
-默认构建运行 QtTest：配置解析、数据迁移、磁盘边界、安装目录保护、账号入口删除与按钮悬浮持久性。真实集成测试可设置 `HEXAGON_LIVE_CORE=1` / `HEXAGON_TEST_CORE`、`HEXAGON_LIVE_LINUX=1`、`HEXAGON_LIVE_WEB=1`，通过 Windows 平台运行 `hexagon_native_tests.exe`。这些测试使用临时目录，不切换真实用户账号。
+默认构建运行 QtTest：配置解析、数据迁移、账号入口删除与按钮悬浮持久性。真实集成测试可设置 `HEXAGON_LIVE_CORE=1` / `HEXAGON_TEST_CORE`，通过 Windows 平台运行 `hexagon_native_tests.exe`。这些测试使用临时目录，不切换真实用户账号。
 
 ## 许可
 
-原创源码采用 [AGPL-3.0-only](LICENSE)，商业授权见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。Qt 动态库、yaml-cpp、WebView2、QEMU、Linux、Tuxee、Mihomo 和其他第三方组件各自保留上游许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [Qt 构建说明](third_party/qt/UPSTREAM.md)。
+原创源码采用 [AGPL-3.0-only](LICENSE)，商业授权见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。Qt 动态库、yaml-cpp、Mihomo 和其他第三方组件各自保留上游许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [Qt 构建说明](third_party/qt/UPSTREAM.md)。
 
 [源码仓库与下载](https://github.com/FanzhouStudio/HexagonProxy) · [反馈问题](https://github.com/FanzhouStudio/HexagonProxy/issues) · QQ 群：1102815471

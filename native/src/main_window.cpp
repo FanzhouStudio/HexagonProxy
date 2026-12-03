@@ -45,11 +45,7 @@ static QIcon railIcon(int kind, QColor color) {
         p.drawLine(6, 9, 9, 12);
         p.drawLine(9, 12, 6, 15);
         p.drawLine(12, 15, 17, 15);
-    } else if (kind == 5) {
-        p.drawRoundedRect(QRectF(2, 3, 20, 15), 2, 2);
-        p.drawLine(12, 18, 12, 22);
-        p.drawLine(7, 22, 17, 22);
-    } else if (kind == 7) {
+    } else if (kind == 6) {
         p.drawLine(5, 19, 19, 5);
         p.drawLine(9, 5, 19, 5);
         p.drawLine(19, 5, 19, 15);
@@ -98,8 +94,8 @@ static QTreeWidget *tree(const QStringList &headers, QVBoxLayout *layout) {
     column->addWidget(t, 1);
     auto footer = new QHBoxLayout;
     column->addLayout(footer);
-    t->previous = new QPushButton("上一页");
-    t->next = new QPushButton("下一页");
+    t->previous = new FeedbackButton("上一页");
+    t->next = new FeedbackButton("下一页");
     t->counter = new QLabel;
     footer->addWidget(t->previous);
     footer->addWidget(t->counter, 1, Qt::AlignCenter);
@@ -153,31 +149,6 @@ static void updateRows(QTreeWidget *view, const QList<QPair<QString, QStringList
     if (auto paged = dynamic_cast<PagedTree *>(view))
         paged->paginate();
 }
-
-class ChromeButton : public QPushButton {
-  public:
-    using QPushButton::QPushButton;
-
-  protected:
-    void enterEvent(QEnterEvent *event) override {
-        QPushButton::enterEvent(event);
-        setPointerOver(true);
-    }
-    void leaveEvent(QEvent *event) override {
-        QPushButton::leaveEvent(event);
-        setPointerOver(false);
-    }
-
-  private:
-    void setPointerOver(bool over) {
-        if (property("chromeHover").toBool() == over)
-            return;
-        setProperty("chromeHover", over);
-        style()->unpolish(this);
-        style()->polish(this);
-        update();
-    }
-};
 
 class TitleBar : public QFrame {
   public:
@@ -247,7 +218,7 @@ void TrafficPlot::paintEvent(QPaintEvent *) {
     p.drawPath(line);
 }
 MainWindow::MainWindow(Storage &s, bool testing)
-    : store(s), proxy(s, this), accounts(s, this), linux(s, this), terminalProcess(this), terminalFlush(this),
+    : store(s), proxy(s, this), accounts(s, this), terminalProcess(this), terminalFlush(this),
       fontDebounce(this), tray(this), testMode(testing) {
     setObjectName("HexagonProxyMainWindow");
     setWindowTitle("HexagonProxy " + QCoreApplication::applicationVersion());
@@ -269,8 +240,8 @@ MainWindow::MainWindow(Storage &s, bool testing)
     auto railLayout = new QVBoxLayout(rail);
     railLayout->setContentsMargins(8, 20, 8, 16);
     root->addWidget(rail);
-    for (const auto &entry : QList<QPair<QString, int>>{{"⌂", 0}, {"◇", 1}, {">_", 4}, {"▣", 5}, {"↗", 7}}) {
-        auto b = new QPushButton(entry.first);
+    for (const auto &entry : QList<QPair<QString, int>>{{"⌂", 0}, {"◇", 1}, {">_", 4}, {"↗", 6}}) {
+        auto b = new FeedbackButton(entry.first);
         b->setFixedSize(36, 40);
         b->setObjectName("railButton");
         b->setText("");
@@ -280,9 +251,9 @@ MainWindow::MainWindow(Storage &s, bool testing)
         railLayout->addWidget(b);
     }
     railLayout->addStretch();
-    auto settingsShortcut = button(railLayout, "", [this] { navigation->setCurrentRow(8); });
+    auto settingsShortcut = button(railLayout, "", [this] { navigation->setCurrentRow(7); });
     settingsShortcut->setObjectName("railButton");
-    settingsShortcut->setProperty("railTarget", 8);
+    settingsShortcut->setProperty("railTarget", 7);
     settingsShortcut->setIconSize(QSize(22, 22));
     auto side = new QFrame;
     side->setObjectName("sidebar");
@@ -306,7 +277,7 @@ MainWindow::MainWindow(Storage &s, bool testing)
     navigation->setObjectName("navigation");
     navigation->setFrameShape(QFrame::NoFrame);
     navigation->addItems(
-        {"总览", "节点", "订阅", "分流", "终端", "HexagonLinux", "Codex 账号", "Antigravity", "设置"});
+        {"总览", "节点", "订阅", "分流", "终端", "Codex 账号", "Antigravity", "设置"});
     sideLayout->addWidget(navigation, 1);
     auto powered = label("Mihomo powered");
     powered->setFont(QFont("Microsoft YaHei UI", 10));
@@ -325,13 +296,16 @@ MainWindow::MainWindow(Storage &s, bool testing)
     title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     title->setMinimumWidth(60);
     title->setAttribute(Qt::WA_TransparentForMouseEvents);
-    topLayout->addWidget(title, 1);
+    titleContent = new QStackedWidget;
+    titleContent->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    titleContent->addWidget(title);
+    topLayout->addWidget(titleContent, 1);
     statusPill = new QLabel("●  代理未连接");
     statusPill->setObjectName("statusPill");
-    statusPill->setFixedWidth(190);
+    statusPill->setFixedWidth(160);
     topLayout->addWidget(statusPill);
     auto windowAction = [&](const QString &text, const QString &name, auto callback) {
-        auto control = new ChromeButton(text);
+        auto control = new FeedbackButton(text);
         control->setObjectName(name);
         control->setCursor(Qt::PointingHandCursor);
         connect(control, &QPushButton::clicked, this, callback);
@@ -344,7 +318,8 @@ MainWindow::MainWindow(Storage &s, bool testing)
     notification = label("");
     notification->setObjectName("notification");
     notification->setTextFormat(Qt::RichText);
-    notification->setMaximumHeight(72);
+    notification->setWordWrap(false);
+    notification->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     connect(notification, &QLabel::linkActivated, this, [this] {
         QMessageBox box(this);
         box.setWindowTitle("操作详情");
@@ -352,8 +327,11 @@ MainWindow::MainWindow(Storage &s, bool testing)
         box.setDetailedText(notification->property("details").toString());
         box.exec();
     });
-    notification->hide();
-    contentLayout->addWidget(notification);
+    titleContent->addWidget(notification);
+    notificationTimer.setSingleShot(true);
+    notificationTimer.setInterval(3000);
+    notificationTimer.setTimerType(Qt::PreciseTimer);
+    connect(&notificationTimer, &QTimer::timeout, titleContent, [this] { titleContent->setCurrentWidget(title); });
     pages = new QStackedWidget;
     pages->setObjectName("pages");
     contentLayout->addWidget(pages, 1);
@@ -362,7 +340,6 @@ MainWindow::MainWindow(Storage &s, bool testing)
     buildSubscriptions();
     buildRouting();
     buildTerminal();
-    buildLinux();
     buildCodex();
     buildAntigravity();
     buildSettings();
@@ -370,24 +347,12 @@ MainWindow::MainWindow(Storage &s, bool testing)
     connect(&proxy, &ProxyService::changed, this, &MainWindow::refreshProxy);
     connect(&proxy, &ProxyService::nodesChanged, this, &MainWindow::refreshNodes);
     connect(&proxy, &ProxyService::subscriptionsChanged, this, &MainWindow::refreshSubscriptions);
-    connect(&proxy, &ProxyService::logged, this, [this](QString text) {
-        appendLog(text);
-        if (!proxy.lastError.isEmpty())
-            showMessage(text);
-    });
+    connect(&proxy, &ProxyService::logged, this, &MainWindow::appendLog);
+    connect(&proxy, &ProxyService::errorOccurred, this, [this](QString text) { showMessage(text); });
     connect(&proxy, &ProxyService::trafficChanged, this, &MainWindow::updateTraffic);
     connect(&accounts, &AccountsService::changed, this, &MainWindow::refreshAccounts);
-    connect(&accounts, &AccountsService::message, this, [this](QString text, bool ok) {
-        accountMessage->setText(text);
-        showMessage(text, ok);
-    });
+    connect(&accounts, &AccountsService::message, this, &MainWindow::showMessage);
     connect(&accounts, &AccountsService::logged, this, &MainWindow::appendLog);
-    connect(&linux, &LinuxWorkspace::changed, this, [this] {
-        refreshLinux();
-        if (quitting && !linux.running() && !linux.busy)
-            close();
-    });
-    connect(&linux, &LinuxWorkspace::logged, this, &MainWindow::appendLog);
     fontDebounce.setSingleShot(true);
     fontDebounce.setInterval(100);
     connect(&fontDebounce, &QTimer::timeout, this, [this] {
@@ -421,18 +386,9 @@ MainWindow::MainWindow(Storage &s, bool testing)
     });
     if (!testMode)
         tray.show();
-    closeDeadline.setSingleShot(true);
-    closeDeadline.setInterval(30000);
-    connect(&closeDeadline, &QTimer::timeout, this, [this] {
-        if (quitting && (linux.running() || linux.busy)) {
-            quitting = false;
-            showMessage("Linux 仍在保存或初始化，退出已取消。请稍后停止工作区再退出。");
-        }
-    });
     createPet();
     applyTheme();
     refreshProxy();
-    refreshLinux();
     refreshSubscriptions();
     refreshRouting();
     refreshAccounts();
@@ -494,7 +450,7 @@ QWidget *MainWindow::card(QVBoxLayout *parent, const QString &heading, QVBoxLayo
 }
 QPushButton *MainWindow::button(QLayout *layout, const QString &text, std::function<void()> cb,
                                 bool primary) {
-    auto b = new QPushButton(text);
+    auto b = new FeedbackButton(text);
     b->setCursor(Qt::PointingHandCursor);
     if (primary)
         b->setProperty("primary", true);
@@ -503,16 +459,30 @@ QPushButton *MainWindow::button(QLayout *layout, const QString &text, std::funct
     return b;
 }
 void MainWindow::showMessage(const QString &text, bool ok) {
+    if (text.isEmpty()) {
+        notificationTimer.stop();
+        titleContent->setCurrentWidget(title);
+        return;
+    }
     notification->setProperty("details", text);
     notification->setToolTip(text);
-    auto summary = text.section('\n', 0, 0);
-    if (summary.size() > 90)
-        summary = summary.left(90) + "…";
-    notification->setText(summary.toHtmlEscaped() + " <a href='details'>查看详情</a>");
-    notification->setProperty("success", ok);
-    notification->style()->unpolish(notification);
-    notification->style()->polish(notification);
-    notification->setVisible(!text.isEmpty());
+    if (!notification->property("success").isValid() || notification->property("success").toBool() != ok) {
+        notification->setProperty("success", ok);
+        notification->style()->unpolish(notification);
+        notification->style()->polish(notification);
+    }
+    titleContent->setCurrentWidget(notification);
+    updateNotificationText();
+    notificationTimer.start();
+}
+void MainWindow::updateNotificationText() {
+    const auto summary = notification->property("details").toString().section('\n', 0, 0);
+    const auto metrics = notification->fontMetrics();
+    const int available = notification->width() - 16 - metrics.horizontalAdvance(" 查看详情");
+    const auto text = metrics.elidedText(summary, Qt::ElideRight, qMax(0, available));
+    const auto html = text.toHtmlEscaped() + " <a href='details'>查看详情</a>";
+    if (notification->text() != html)
+        notification->setText(html);
 }
 void MainWindow::appendLog(const QString &text) {
     if (logView)
@@ -535,15 +505,24 @@ void MainWindow::showPage(int i) {
         return;
     pages->setCurrentIndex(i);
     const QStringList names = {"网络总览",     "节点路线",   "订阅管理",    "应用分流", "内置终端",
-                               "HexagonLinux", "Codex 账号", "Antigravity", "偏好设置"};
+                               "Codex 账号", "Antigravity", "偏好设置"};
     title->setText(names[i]);
-    if (i == 1 && proxy.connected)
-        proxy.request("/proxies", "GET", {}, [this](QJsonObject p) {
-            proxy.proxies = p.value("proxies").toObject();
-            refreshNodes();
-        });
-    if (i == 7 && !testMode && !accounts.busy)
-        accounts.antigravityProxyAction("inspect");
+    if (i == 1) {
+        refreshNodes();
+        proxy.refreshNodeList();
+    }
+    inspectAntigravityIfVisible();
+}
+void MainWindow::inspectAntigravityIfVisible() {
+    if (testMode || pages->currentIndex() != 6 || accounts.busy || antigravityInspected || !accounts.error.isEmpty())
+        return;
+    antigravityInspected = true;
+    QTimer::singleShot(0, this, [this] {
+        if (pages->currentIndex() == 6 && !accounts.busy)
+            accounts.antigravityProxyAction("inspect");
+        else
+            antigravityInspected = false;
+    });
 }
 
 void MainWindow::buildDashboard() {
@@ -658,18 +637,22 @@ void MainWindow::buildNodes() {
         const auto group = groupChoice->currentText();
         const auto nodes = proxy.proxies.value(group).toObject().value("all").toArray();
         for (const auto &node : nodes)
-            pendingTests.enqueue({group, node.toString()});
+            queueNodeTest(group, node.toString());
         runNodeTests();
     });
-    button(row, "刷新", [this] {
-        proxy.request("/proxies", "GET", {}, [this](QJsonObject response) {
-            if (!response.value("ok").toBool()) {
-                showMessage(response.value("message").toString());
-                return;
-            }
-            proxy.proxies = response.value("proxies").toObject();
-            refreshNodes();
-        });
+    refreshNodeButton = button(row, "刷新", [this] {
+        manualNodeRefresh = true;
+        refreshNodeButton->setText("刷新中…");
+        refreshNodeButton->setEnabled(false);
+        proxy.refreshNodeList();
+    });
+    connect(&proxy, &ProxyService::nodeListFinished, this, [this](const QString &error) {
+        if (!manualNodeRefresh)
+            return;
+        manualNodeRefresh = false;
+        refreshNodeButton->setText("刷新");
+        refreshNodeButton->setEnabled(proxy.connected);
+        showMessage(error.isEmpty() ? QString("节点列表已刷新") : error, error.isEmpty());
     });
     nodeCards = new CardPager(335, 3);
     nodeCards->setObjectName("nodeCards");
@@ -682,28 +665,52 @@ void MainWindow::buildNodes() {
             showMessage(error);
     });
     connect(groupChoice, &QComboBox::currentTextChanged, this, &MainWindow::refreshNodes);
-    connect(nodeFilter, &QLineEdit::textChanged, this, &MainWindow::refreshNodes);
+    nodeFilter->setObjectName("nodeFilter");
+    connect(nodeFilter, &QLineEdit::textChanged, nodeCards, &CardPager::setFilterText);
     refreshNodes();
+}
+void MainWindow::updateNodeTest(const QString &group, const QString &node, const QString &status) {
+    nodeDelays[group][node] = status;
+    if (groupChoice->currentText() != group)
+        return;
+    auto card = nodeCardViews.constFind(node);
+    if (card != nodeCardViews.cend()) {
+        card->test->setEnabled(proxy.connected && !scheduledTests.contains({group, node}));
+        if (card->delay->text() != status) {
+            card->delay->setText(status);
+            nodeCards->invalidateCardSize(card->frame);
+        }
+    }
+}
+void MainWindow::queueNodeTest(const QString &group, const QString &node) {
+    const QPair key{group, node};
+    if (!proxy.connected || scheduledTests.contains(key))
+        return;
+    scheduledTests.insert(key);
+    pendingTests.enqueue(key);
+    updateNodeTest(group, node, "排队中…");
 }
 void MainWindow::runNodeTests() {
     while (proxy.connected && runningTests < 4 && !pendingTests.isEmpty()) {
         const auto [group, node] = pendingTests.dequeue();
         ++runningTests;
-        proxy.testNode(node, [this, group, node](QJsonObject response) {
+        updateNodeTest(group, node, "测速中…");
+        proxy.testNode(node, [this, group, node, epoch = nodeTestGeneration](QJsonObject response) {
+            if (epoch != nodeTestGeneration)
+                return;
             --runningTests;
+            scheduledTests.remove({group, node});
             const auto delay = response.value("delay").toInt();
-            nodeDelays[group][node] = delay > 0 ? QString::number(delay) + " ms" : "不可达";
-            if (groupChoice->currentText() == group) {
-                auto value = nodeDelayLabels.value(node);
-                if (value)
-                    value->setText(nodeDelays[group][node]);
-            }
+            updateNodeTest(group, node, delay > 0 ? QString::number(delay) + " ms" : "不可达");
             runNodeTests();
         });
     }
-    batchTest->setEnabled(proxy.connected && runningTests == 0 && pendingTests.isEmpty());
+    batchTest->setText(scheduledTests.isEmpty() ? "全部测速" : QString("测速中 · 剩余 %1").arg(scheduledTests.size()));
+    batchTest->setEnabled(proxy.connected && !nodeCardViews.isEmpty() && scheduledTests.isEmpty());
 }
 void MainWindow::refreshNodes() {
+    if (pages->currentIndex() != 1)
+        return;
     QSignalBlocker block(groupChoice);
     const auto previous = groupChoice->currentText();
     QStringList groups;
@@ -732,13 +739,48 @@ void MainWindow::refreshNodes() {
         if (backup.value("group") == groupName)
             backups.insert(backup.value("node").toString());
     }
+    const auto nodes = group.value("all").toArray();
+    const QJsonObject viewKey{{"group", groupName}, {"nodes", nodes}};
+    const auto delays = nodeDelays.value(groupName);
+    auto delayText = [&](const QString &name) -> QString {
+        if (const auto cached = delays.constFind(name); cached != delays.cend())
+            return *cached;
+        const auto history = proxy.proxies.value(name).toObject().value("history").toArray();
+        const auto last = history.isEmpty() ? 0 : history.last().toObject().value("delay").toInt();
+        return last > 0 ? QString::number(last) + " ms" : QString("未测速");
+    };
+    if (nodeViewKey == viewKey) {
+        auto updateText = [this](QWidget *frame, auto widget, const QString &text) {
+            if (widget->text() != text) {
+                widget->setText(text);
+                nodeCards->invalidateCardSize(frame);
+            }
+        };
+        for (auto it = nodeCardViews.cbegin(); it != nodeCardViews.cend(); ++it) {
+            const auto &card = it.value();
+            const bool active = it.key() == selected;
+            if (card.frame->property("selectedCard").toBool() != active) {
+                card.frame->setProperty("selectedCard", active);
+                card.frame->style()->unpolish(card.frame);
+                card.frame->style()->polish(card.frame);
+                card.frame->update();
+            }
+            updateText(card.frame, card.delay, delayText(it.key()));
+            updateText(card.frame, card.backup, backups.contains(it.key()) ? "★ 备选" : "☆ 备选");
+            updateText(card.frame, card.select, active ? "已选" : "选择");
+            card.test->setEnabled(proxy.connected && !scheduledTests.contains({groupName, it.key()}));
+            card.select->setEnabled(proxy.connected && !active);
+        }
+        nodeCards->setEmptyMessage(proxy.connected ? "没有匹配的节点" : "连接代理后显示当前订阅的节点");
+        return;
+    }
+    nodeViewKey = viewKey;
     QList<QWidget *> cards;
-    nodeDelayLabels.clear();
-    for (auto value : group.value("all").toArray()) {
+    nodeCardViews.clear();
+    for (auto value : nodes) {
         const auto name = value.toString();
-        if (!name.contains(nodeFilter->text(), Qt::CaseInsensitive))
-            continue;
         auto frame = new QFrame;
+        frame->setProperty("searchText", name);
         frame->setProperty("surface", true);
         frame->setProperty("selectedCard", selected == name);
         auto layout = new QVBoxLayout(frame);
@@ -749,22 +791,21 @@ void MainWindow::refreshNodes() {
         layout->addWidget(nodeName);
         ActionLayout *row;
         actionRow(layout, &row);
-        const auto history = proxy.proxies.value(name).toObject().value("history").toArray();
-        const auto last = history.isEmpty() ? 0 : history.last().toObject().value("delay").toInt();
-        auto delay = label(
-            nodeDelays.value(groupName).value(name, last > 0 ? QString::number(last) + " ms" : "未测速"));
+        auto delay = label(delayText(name));
         delay->setObjectName("statValue");
-        nodeDelayLabels.insert(name, delay);
         row->addWidget(delay, 1);
-        button(row, "测", [this, groupName, name] {
-            pendingTests.enqueue({groupName, name});
+        auto test = button(row, "测", [this, groupName, name] {
+            queueNodeTest(groupName, name);
             runNodeTests();
-        })->setEnabled(proxy.connected);
-        button(row, backups.contains(name) ? "★ 备选" : "☆ 备选",
-               [this, groupName, name] { proxy.toggleBackup(groupName, name); });
-        button(row, selected == name ? "已选" : "选择", [this, groupName, name] {
+        });
+        test->setEnabled(proxy.connected && !scheduledTests.contains({groupName, name}));
+        auto backup = button(row, backups.contains(name) ? "★ 备选" : "☆ 备选",
+                             [this, groupName, name] { proxy.toggleBackup(groupName, name); });
+        auto select = button(row, selected == name ? "已选" : "选择", [this, groupName, name] {
             proxy.selectNode(groupName, name);
-        })->setEnabled(proxy.connected && selected != name);
+        });
+        select->setEnabled(proxy.connected && selected != name);
+        nodeCardViews.insert(name, {frame, delay, test, backup, select});
         cards.append(frame);
     }
     nodeCards->setCards(std::move(cards),
@@ -1108,153 +1149,6 @@ void MainWindow::refreshPresets() {
         presetChoice->addItem(p.value("name").toString(), p.value("id"));
     }
 }
-void MainWindow::buildLinux() {
-    auto pageRoot = new QWidget;
-    auto outer = new QVBoxLayout(pageRoot);
-    outer->setContentsMargins(0, 0, 0, 0);
-    pages->addWidget(pageRoot);
-    linuxTabs = new QTabWidget;
-    linuxTabs->setObjectName("linuxWorkspaceTabs");
-    outer->addWidget(linuxTabs, 1);
-    auto workspace = new QWidget;
-    auto webLayout = new QVBoxLayout(workspace);
-    webLayout->setContentsMargins(0, 8, 0, 0);
-    ActionLayout *tools;
-    actionRow(webLayout, &tools);
-    button(tools, "环境设置", [this] { linuxTabs->setCurrentIndex(1); });
-    button(tools, "刷新页面", [this] { linuxWeb->reload(); });
-    button(tools, "复制登录密码", [this] {
-        if (linux.copyPassword())
-            showMessage("已复制密码，登录用户名 root", true);
-        else
-            showMessage("请先安装并启动工作区");
-    });
-    button(tools, "停止工作区", [this] { linux.stop(); });
-    tools->addStretch();
-    linuxWeb = new WebWorkspace;
-    webLayout->addWidget(linuxWeb, 1);
-    linuxTabs->addTab(workspace, "工作区");
-    connect(linuxWeb, &WebWorkspace::failed, this, [this](QString e) { showMessage(e); });
-    connect(&linux, &LinuxWorkspace::openRequested, this, [this](QUrl url) {
-        linuxWeb->navigateLocal(url, linux.root() + "/webview");
-        linuxTabs->setCurrentIndex(0);
-    });
-    auto layout = tabPage(linuxTabs, "安装与启动");
-    auto maintenance = tabPage(linuxTabs, "磁盘与维护");
-    linuxTabs->setCurrentIndex(1);
-    QVBoxLayout *section;
-    card(layout, "运行环境", &section);
-    diskStatus = label("");
-    diskStatus->setObjectName("sectionTitle");
-    section->addWidget(diskStatus);
-    section->addWidget(label("安装目录"));
-    ActionLayout *directoryRow;
-    actionRow(section, &directoryRow);
-    linuxDirectory = new QLineEdit(linux.root());
-    linuxDirectory->setObjectName("linuxInstallDirectory");
-    directoryRow->addWidget(linuxDirectory, 1);
-    linuxChooseDirectory = button(directoryRow, "选择目录", [this] {
-        auto selected =
-            QFileDialog::getExistingDirectory(this, "选择 HexagonLinux 安装目录", linuxDirectory->text());
-        if (!selected.isEmpty())
-            linuxDirectory->setText(selected);
-    });
-    linuxApplyDirectory = button(directoryRow, "应用目录", [this] {
-        if (linux.setDirectory(linuxDirectory->text())) {
-            diskSlider->setValue(linux.capacity);
-            showMessage("安装目录已切换，原目录及文件保留", true);
-        }
-    });
-    section->addWidget(
-        label("可指定安装路径或选择已有工作区。更改目录不会搬移或删除原磁盘；选择空目录会新建工作区。"));
-    auto installSection = section;
-    card(maintenance, "系统盘与维护", &section);
-    diskLabel = label("");
-    section->addWidget(diskLabel);
-    diskSlider = new QSlider(Qt::Horizontal);
-    diskSlider->setObjectName("diskCapacitySlider");
-    diskSlider->setRange(1, 10);
-    diskSlider->setValue(linux.capacity);
-    section->addWidget(diskSlider);
-    connect(diskSlider, &QSlider::valueChanged, this,
-            [this](int n) { diskLabel->setText(QString("系统盘上限：%1 GB").arg(n)); });
-    diskUsage = label("");
-    section->addWidget(diskUsage);
-    section->addWidget(label("动态增长，停止后可扩容；已有系统盘不能缩小。"));
-    auto diskSection = section;
-    section = installSection;
-    ActionLayout *row;
-    actionRow(section, &row);
-    diskStart = button(
-        row, "安装并启动",
-        [this] {
-            const int requested = diskSlider->value();
-            if (QDir::cleanPath(linuxDirectory->text()) != QDir::cleanPath(linux.root()) &&
-                !linux.setDirectory(linuxDirectory->text()))
-                return;
-            linux.start(requested);
-        },
-        true);
-    diskStop = button(row, "停止工作区", [this] { linux.stop(); });
-    diskOpen = button(row, "进入工作区", [this] { linux.open(); });
-    section = diskSection;
-    actionRow(section, &row);
-    button(row, "复制登录密码", [this] {
-        if (linux.copyPassword())
-            showMessage("已复制本机工作区登录密码；用户名 root", true);
-        else
-            showMessage("尚未生成登录密码，请先安装并启动工作区");
-    });
-    button(row, "数据目录", [this] {
-        QDir().mkpath(linux.root());
-        QDesktopServices::openUrl(QUrl::fromLocalFile(linux.root()));
-    });
-    diskReset = button(row, "重建系统盘", [this] {
-        if (confirm("重建系统盘",
-                    "将删除 Linux 内的全部文件、程序和登录信息。Windows 项目及其他账号数据不会被删除。"))
-            linux.reset();
-    });
-    diskError = label("");
-    diskError->setObjectName("errorText");
-    installSection->addWidget(diskError);
-    button(maintenance, "使用说明", [this] {
-        QMessageBox::information(this, "HexagonLinux",
-                                 "工作区在软件内显示；登录用户 "
-                                 "root，密码由本机随机生成。切换页面保留终端，停止时保存磁盘。\n系统盘 1～10 "
-                                 "GB，停止后可扩容；QEMU、只读资源及页面缓存另占空间。\n默认分配 512 MB "
-                                 "内存、2 个虚拟 CPU，采用软件模拟。");
-    });
-    maintenance->addStretch();
-    layout->addStretch();
-}
-void MainWindow::refreshLinux() {
-    if (linux.ready) {
-        QUrl url(QString("http://127.0.0.1:%1/").arg(linux.webPort));
-        if (linuxWeb->url() != url) {
-            linuxWeb->navigateLocal(url, linux.root() + "/webview");
-            linuxTabs->setCurrentIndex(0);
-        }
-    } else if ((linux.stopping || !linux.running()) && !linuxWeb->url().isEmpty())
-        linuxWeb->clear(linux.error.isEmpty() ? "工作区已停止，文件已保留。请到环境设置启动。" : linux.error);
-    const bool idle = !linux.busy && !linux.running();
-    linuxDirectory->setEnabled(idle);
-    linuxChooseDirectory->setEnabled(idle);
-    linuxApplyDirectory->setEnabled(idle);
-    if (linux.running())
-        diskSlider->setValue(linux.capacity);
-    diskStatus->setText(linux.status);
-    diskLabel->setText(QString("系统盘上限：%1 GB").arg(diskSlider->value()));
-    diskUsage->setText("镜像文件：" + bytesText(QFileInfo(linux.disk()).size()) + " · 按实际数据增长");
-    diskUsage->setToolTip(linux.root());
-    diskError->setText(linux.error);
-    diskSlider->setEnabled(!linux.busy && !linux.running());
-    diskStart->setEnabled(!linux.busy && !linux.running());
-    diskStart->setText(linux.installed() ? "启动 / 应用扩容" : "安装并启动");
-    diskStop->setEnabled((linux.running() || linux.busy) && !linux.stopping);
-    diskOpen->setEnabled(linux.ready);
-    diskReset->setEnabled(linux.installed() && !linux.busy && !linux.running());
-}
-
 void MainWindow::buildCodex() {
     QVBoxLayout *layout, *section;
     page({}, {}, &layout);
@@ -1262,12 +1156,12 @@ void MainWindow::buildCodex() {
     codexStatus = label("");
     section->addWidget(codexStatus);
     ActionLayout *row;
-    actionRow(section, &row);
+    accountActionRows.append(actionRow(section, &row));
     codexName = new QLineEdit;
     codexName->setPlaceholderText("账号备注，例如工作号 / 备用号");
     row->addWidget(codexName, 1);
     button(row, "新建账号配置", [this] { accounts.codexAction("prepare", {}, codexName->text()); });
-    actionRow(section, &row);
+    accountActionRows.append(actionRow(section, &row));
     button(row, "授权添加账号", [this] { accounts.codexAction("login", {}, codexName->text()); }, true);
     button(row, "启动当前配置", [this] { accounts.codexAction("launch", accounts.codexSelected()); });
     button(row, "刷新状态", [this] { accounts.codexAction("inspect"); });
@@ -1299,7 +1193,7 @@ void MainWindow::buildAntigravity() {
     section->addWidget(label("应用程序"));
     section->addWidget(antigravityExe);
     ActionLayout *row;
-    actionRow(section, &row);
+    accountActionRows.append(actionRow(section, &row));
     button(row, "选择程序", [this] {
         auto p = QFileDialog::getOpenFileName(this, "选择 Antigravity", antigravityExe->text(),
                                               "Windows 应用 (*.exe)");
@@ -1333,9 +1227,13 @@ void MainWindow::buildAntigravity() {
     antigravityName->setPlaceholderText("账号备注（可选）");
     section->addWidget(antigravityName);
     actionRow(section, &row);
-    button(row, "添加账号并登录", [this] { accounts.addAntigravity(antigravityName->text()); }, true);
-    accountMessage = label("");
-    section->addWidget(accountMessage);
+    accountActionRows.append(button(row, "添加账号并登录", [this] { accounts.addAntigravity(antigravityName->text()); }, true));
+    accountBusyStatus = label("正在处理账号操作…");
+    auto busyPolicy = accountBusyStatus->sizePolicy();
+    busyPolicy.setRetainSizeWhenHidden(true);
+    accountBusyStatus->setSizePolicy(busyPolicy);
+    accountBusyStatus->hide();
+    row->addWidget(accountBusyStatus);
     antigravityCards = new CardPager;
     antigravityCards->setObjectName("antigravityCards");
     section->addWidget(antigravityCards, 1);
@@ -1349,11 +1247,12 @@ void MainWindow::buildAntigravity() {
 }
 
 void MainWindow::refreshAccounts() {
-    const auto codexKey = QJsonDocument(accounts.codexIndex).toJson(QJsonDocument::Compact);
+    const auto &codexKey = accounts.codexIndex;
     if (codexKey != codexViewKey) {
         codexViewKey = codexKey;
         QList<QWidget *> cards;
-        QString currentName;
+        usageStatus.clear();
+        codexCurrentName.clear();
         for (auto value : accounts.codexAccounts()) {
             const auto account = value.toObject();
             const auto id = account.value("id").toString();
@@ -1361,7 +1260,7 @@ void MainWindow::refreshAccounts() {
             const auto name = account.value("name").toString("Codex 账号");
             const bool current = accounts.codexSelected() == id;
             if (current)
-                currentName = name;
+                codexCurrentName = name;
             auto frame = new QFrame;
             frame->setProperty("surface", true);
             frame->setProperty("selectedCard", current);
@@ -1401,12 +1300,40 @@ void MainWindow::refreshAccounts() {
                 if (confirm("移除账号入口", "移除这个账号入口？本地登录备份和对话仍会保留。"))
                     accounts.removeCodex(id);
             })->setEnabled(!current);
+            auto status = label("");
+            usageStatus.insert(id, status);
+            layout->addWidget(status);
             cards.append(frame);
         }
-        codexStatus->setText(currentName.isEmpty() ? "当前配置 · —" : "当前配置 · " + currentName);
         codexCards->setCards(std::move(cards), "还没有保存账号");
     }
-    const auto antiKey = QJsonDocument(accounts.antigravityIndex).toJson(QJsonDocument::Compact);
+    QString summary = "当前配置 · " + (codexCurrentName.isEmpty() ? QString("—") : codexCurrentName);
+    if (!accounts.activeCodexAction.isEmpty())
+        summary += accounts.activeCodexAction == "usage" ? " · 正在查询额度…" : " · 正在处理…";
+    else if (accounts.busy)
+        summary += " · 正在处理 Antigravity 操作…";
+    else if (!accounts.codexInspection.isEmpty())
+        summary += accounts.codexInspection.value("running").toBool() ? " · Codex 正在运行" : " · Codex 未运行";
+    codexStatus->setText(summary);
+    for (const auto &value : accounts.codexAccounts()) {
+        const auto account = value.toObject();
+        const auto id = account.value("id").toString();
+        auto status = usageStatus.value(id);
+        if (!status)
+            continue;
+        const auto stamp = QDateTime::fromString(account.value("usage").toObject().value("updated_at").toString(),
+                                                 Qt::ISODate);
+        QString info = stamp.isValid() ? "上次更新 " + stamp.toLocalTime().toString("MM-dd HH:mm:ss") : "尚未查询额度";
+        if (accounts.activeCodexAction == "usage" && accounts.activeCodexId == id)
+            info = "正在查询额度…";
+        else if (accounts.usageErrors.contains(id))
+            info += " · " + accounts.usageErrors.value(id);
+        if (status->text() != info) {
+            status->setText(info);
+            codexCards->invalidateCardSize(status->parentWidget());
+        }
+    }
+    const auto &antiKey = accounts.antigravityIndex;
     if (antiKey != antiViewKey) {
         antiViewKey = antiKey;
         QList<QWidget *> cards;
@@ -1455,14 +1382,18 @@ void MainWindow::refreshAccounts() {
         antigravityCards->setCards(std::move(cards), "还没有保存账号");
         refreshQuotas();
     }
-    codexCards->setEnabled(!accounts.busy);
-    antigravityCards->setEnabled(!accounts.busy);
-    if (accounts.busy)
-        accountMessage->setText("正在处理账号操作…");
+    codexCards->setCardActionsEnabled(!accounts.busy);
+    antigravityCards->setCardActionsEnabled(!accounts.busy);
+    for (auto controls : accountActionRows)
+        controls->setEnabled(!accounts.busy);
+    accountBusyStatus->setText(accounts.activeCodexAction.isEmpty() ? "正在处理账号操作…" : "正在处理 Codex 操作…");
+    accountBusyStatus->setVisible(accounts.busy);
+    const auto proxyState = accounts.antigravityProxyState;
     proxyMessage->setText(
         QString("独立代理：%1\n当前代理 · SOCKS5 127.0.0.1:%2")
-            .arg(accounts.antigravityProxyState.value("installed").toBool() ? "已启用" : "未启用")
+            .arg(!proxyState.contains("installed") ? "待读取" : proxyState.value("installed").toBool() ? "已启用" : "未启用")
             .arg(store.mixedPort()));
+    inspectAntigravityIfVisible();
 }
 void MainWindow::refreshQuotas() {
     auto q = accounts.antigravityIndex.value("quotas").toObject().value(selectedQuota).toObject();
@@ -1561,6 +1492,74 @@ void MainWindow::releasePort(int port) {
                 12000);
         },
         12000);
+}
+
+void MainWindow::addTcpSettings(QLayout *row) {
+    auto dialog = new QDialog(this);
+    dialog->setWindowTitle("Windows TCP 拥塞控制");
+    auto layout = new QVBoxLayout(dialog);
+    auto status = label("");
+    status->setObjectName("tcpProviderStatus");
+    layout->addWidget(status);
+    layout->addWidget(label("更改会影响使用 Windows Internet 模板的新 TCP 连接，包括其他应用。切换需要管理员权限。"));
+    auto feedback = label("");
+    layout->addWidget(feedback);
+    ActionLayout *actions;
+    actionRow(layout, &actions);
+    auto refresh = new FeedbackButton("刷新状态");
+    auto enable = new FeedbackButton("启用 BBR2");
+    auto restore = new FeedbackButton("恢复原算法");
+    for (auto b : {refresh, enable, restore}) {
+        b->setCursor(Qt::PointingHandCursor);
+        actions->addWidget(b);
+    }
+    auto helper = new HelperRunner(store, dialog);
+    auto run = [=, this](const QString &action) {
+        if (!refresh->isEnabled())
+            return;
+        for (auto b : {refresh, enable, restore})
+            b->setEnabled(false);
+        feedback->setText(action == "inspect" ? "正在读取 Windows 设置…" : "正在等待授权并核对系统设置…");
+        helper->run("windows_tcp_congestion.ps1",
+                    {"-Action", action, "-BackupPath", store.file("tcp-internet.previous")},
+                    [=](QJsonObject result) {
+            const auto provider = result.value("provider").toString();
+            const auto previous = result.value("previous").toString();
+            auto message = result.value("message").toString();
+            if (message == "cancelled")
+                message = "已取消管理员授权。";
+            else if (message == "notApplied")
+                message = "Windows 未应用所选算法。";
+            else if (message == "unavailable")
+                message = "当前系统或算法不支持此切换。";
+            else if (message == "noRestore")
+                message = "当前状态没有可恢复的原算法。";
+            bool canRestore = provider == "BBR2" && !previous.isEmpty();
+            if (result.value("ok").toBool()) {
+                if (action == "restore")
+                    message = "已恢复原算法。";
+                else if (provider == "BBR2")
+                    message = canRestore ? "BBR2 已启用。" : "BBR2 已启用，软件没有原算法记录。";
+                else if (!result.value("canEnable").toBool())
+                    message = "当前系统或算法不支持可恢复的 BBR2 切换。";
+            }
+            status->setText("Internet TCP 当前算法：" + (provider.isEmpty() ? QString("未知") : provider));
+            feedback->setText(message);
+            restore->setText(canRestore ? "恢复 " + previous : QString("恢复原算法"));
+            restore->setEnabled(canRestore);
+            enable->setEnabled(result.value("canEnable").toBool());
+            refresh->setEnabled(true);
+        }, action == "inspect" ? 30000 : 0);
+    };
+    connect(refresh, &QPushButton::clicked, dialog, [run] { run("inspect"); });
+    connect(enable, &QPushButton::clicked, dialog, [run] { run("enable"); });
+    connect(restore, &QPushButton::clicked, dialog, [run] { run("restore"); });
+    button(row, "TCP / BBR2", [dialog, run] {
+        dialog->show();
+        dialog->raise();
+        dialog->activateWindow();
+        run("inspect");
+    });
 }
 
 void MainWindow::buildSettings() {
@@ -1695,7 +1694,8 @@ void MainWindow::buildSettings() {
     f->setRowWrapPolicy(QFormLayout::WrapLongRows);
     f->addRow("本地混合端口", portRow(mixedSpin, controllerSpin));
     f->addRow("控制接口端口", portRow(controllerSpin, mixedSpin));
-    button(section, "保存端口", [this] {
+    actionRow(section, &row);
+    button(row, "保存端口", [this] {
         if (proxy.process.state() != QProcess::NotRunning) {
             showMessage("请先断开代理再修改端口");
             return;
@@ -1715,6 +1715,7 @@ void MainWindow::buildSettings() {
         saveSettings();
         showMessage("端口已保存，下次连接生效", true);
     });
+    addTcpSettings(row);
     card(windows, "窗口显示", &section);
     auto maximize = new QCheckBox("最大化显示（适应屏幕）");
     section->addWidget(maximize);
@@ -1785,7 +1786,7 @@ void MainWindow::buildSettings() {
     button(row, "打开数据目录", [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(store.root)); });
     button(row, "关于", [this] {
         QMessageBox::information(this, "HexagonProxy",
-                                 "HexagonProxy 0.5.4 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
+                                 "HexagonProxy 0.6.0 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
     });
     appearance->addStretch();
     core->addStretch();
@@ -1809,6 +1810,21 @@ static QIcon switchMark(QColor color, bool checked) {
 void MainWindow::refreshProxy() {
     if (!connectButton)
         return;
+    if (nodesConnected != proxy.connected) {
+        nodesConnected = proxy.connected;
+        if (!nodesConnected) {
+            ++nodeTestGeneration;
+            pendingTests.clear();
+            scheduledTests.clear();
+            nodeDelays.clear();
+            runningTests = 0;
+            batchTest->setText("全部测速");
+            manualNodeRefresh = false;
+            refreshNodeButton->setText("刷新");
+        }
+        refreshNodes();
+    }
+    refreshNodeButton->setEnabled(proxy.connected && !manualNodeRefresh);
     connectButton->setEnabled(!proxy.downloading);
     connectButton->setChecked(proxy.connected || (proxy.busy && !proxy.downloading));
     connectButton->setIcon(switchMark(plot->accent, connectButton->isChecked()));
@@ -1818,7 +1834,6 @@ void MainWindow::refreshProxy() {
     }
     dashboardStatus->setText(proxy.connected ? "代理内核已连接" : proxy.busy ? "正在启动…" : "代理未连接");
     if (!proxy.connected) {
-        pendingTests.clear();
         batchTest->setEnabled(false);
     }
     connectButton->setText(proxy.busy ? "取消连接" : proxy.connected ? "断开连接" : "一键连接");
@@ -1867,6 +1882,15 @@ void MainWindow::applyTheme() {
                input = c("input", "#56524b"), hover = c("surface2", "#514e48"), nav = c("sidebar", "#403d37"),
                rail = c("rail", "#393630"), danger = c("danger", "#f09a96"),
                primary = c("primary_text", "#302c24");
+    const auto accentColor = color(colors.value("accent").toString("#d4b77b"));
+    auto interactionColor = accentColor;
+    interactionColor.setAlpha(95);
+    const auto buttonHover = cssColor(interactionColor);
+    interactionColor.setAlpha(150);
+    const auto buttonPressed = cssColor(interactionColor);
+    const bool lightPrimaryText = color(colors.value("primary_text").toString("#302c24")).lightness() > 128;
+    const auto primaryHover = cssColor(lightPrimaryText ? accentColor.darker(128) : accentColor.lighter(132));
+    const auto primaryPressed = cssColor(lightPrimaryText ? accentColor.darker(155) : accentColor.darker(118));
     QString background = surface;
     auto gradient = theme.value("background_gradient").toArray();
     if (gradient.size() == 4)
@@ -1912,14 +1936,6 @@ void MainWindow::applyTheme() {
             display.setPointSizeF(font.pointSizeF() * (role == "heading" ? 1.4 : 1.12));
             display.setWeight(QFont::Medium);
             heading->setFont(display);
-            auto effect = qobject_cast<QGraphicsDropShadowEffect *>(heading->graphicsEffect());
-            if (!effect) {
-                effect = new QGraphicsDropShadowEffect(heading);
-                effect->setOffset(0, 1);
-                effect->setBlurRadius(1);
-                heading->setGraphicsEffect(effect);
-            }
-            effect->setColor(textColor.lightness() > 128 ? QColor(0, 0, 0, 90) : QColor(255, 255, 255, 100));
         }
     }
     QString style =
@@ -1930,15 +1946,19 @@ void MainWindow::applyTheme() {
         QLabel { background:transparent; } QLabel#heading { font-weight:500; }
         QLabel#pageTitle, QLabel#sectionTitle { font-weight:500; }
         QLabel#brandName { font-weight:500; } QLabel#statusPill { color:%7; border:1px solid %5; padding:8px 12px; border-radius:7px; }
-        QLabel#notification { background:%6; color:%8; padding:10px; border-radius:6px; }
+        QLabel#notification { background:%6; color:%8; padding:3px 8px; border-radius:6px; }
         QLabel#notification[success="true"] { color:%7; } QLabel#errorText { color:%8; }
         QPushButton { background:%9; border:1px solid %5; border-radius:6px; padding:7px 12px; }
-        QPushButton:hover, QPushButton[chromeHover="true"] { background:%10; border-color:%7; } QPushButton:pressed { background:%4; }
         QFrame[selectedCard="true"] { background:%10; border:1px solid %7; } QLabel#statValue { color:%7; }
         QPushButton:checked { background:%10; color:%7; border-color:%7; }
         QPushButton#connectToggle { color:%7; }
         QPushButton[primary="true"] { background:%7; color:%11; border-color:%7; }
-        QPushButton:disabled { color:%12; background:%6; } QPushButton#exitButton { color:%8; }
+        QPushButton#exitButton { color:%8; }
+        QPushButton:enabled:hover { background:%13; border-color:%7; }
+        QPushButton:enabled:pressed { background:%14; border-color:%7; }
+        QPushButton[primary="true"]:enabled:hover { background:%15; color:%11; }
+        QPushButton[primary="true"]:enabled:pressed { background:%16; }
+        QPushButton:disabled, QPushButton[primary="true"]:disabled { color:%12; background:%6; border-color:%5; }
         QListWidget#navigation { background:transparent; border:0; outline:0; }
         QListWidget#navigation::item { padding:7px 8px; margin:1px 0; border-radius:6px; }
         QListWidget#navigation::item:selected { background:%10; color:%1; } QListWidget#navigation::item:hover { background:%9; color:%1; }
@@ -1955,20 +1975,21 @@ void MainWindow::applyTheme() {
         QTabWidget::pane { border:0; } QTabBar::tab { background:%6; color:%1; padding:8px 16px; border-bottom:2px solid transparent; } QTabBar::tab:selected { color:%7; border-bottom:2px solid %7; }
         QCheckBox { spacing:8px; padding:6px 0; } QMenu { background:%4; color:%1; border:1px solid %5; padding:5px; } QMenu::item { padding:8px 16px; } QMenu::item:selected { background:%10; }
     )")
-            .arg(text, background, rail, nav, border, surface, accent, danger, input, hover, primary, muted);
+            .arg(text, background, rail, nav, border, surface, accent, danger, input, hover, primary, muted,
+                 buttonHover, buttonPressed, primaryHover, primaryPressed);
     setStyleSheet(style);
     if (tray.contextMenu())
         tray.contextMenu()->setStyleSheet(style);
-    plot->accent = color(colors.value("accent").toString("#d4b77b"));
+    plot->accent = accentColor;
     plot->update();
     refreshProxy();
     QTimer::singleShot(0, this, [this] {
         for (auto widget : pages->currentWidget()->findChildren<QWidget *>()) {
             if (auto panels = dynamic_cast<AdaptivePanels *>(widget))
                 panels->arrange();
-            if (auto cards = dynamic_cast<CardPager *>(widget))
-                cards->arrange();
         }
+        if (notification->isVisible())
+            updateNotificationText();
     });
 }
 void MainWindow::fitNavigation() {
@@ -1992,7 +2013,11 @@ void MainWindow::fitNavigation() {
 void MainWindow::resizeEvent(QResizeEvent *event) {
     QMainWindow::resizeEvent(event);
     if (navigation)
-        QTimer::singleShot(0, navigation, [this] { fitNavigation(); });
+        QTimer::singleShot(0, navigation, [this] {
+            fitNavigation();
+            if (notification->isVisible())
+                updateNotificationText();
+        });
 }
 void MainWindow::createPet() {
     auto p = new Pet(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
@@ -2045,13 +2070,6 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         quitting = false;
         event->ignore();
         showMessage("账号事务仍在处理中，请等待完成后退出，以保留恢复记录。");
-        return;
-    }
-    if (linux.running() || linux.busy) {
-        event->ignore();
-        linux.stop();
-        if (!closeDeadline.isActive())
-            closeDeadline.start();
         return;
     }
     if (proxy.process.state() != QProcess::NotRunning || terminalProcess.state() != QProcess::NotRunning ||

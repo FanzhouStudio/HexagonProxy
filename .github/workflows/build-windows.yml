@@ -13,9 +13,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Build offline Linux resources
-        shell: pwsh
-        run: node tools/build_linux_runtime.mjs
       - name: Test and package C++ client
         shell: pwsh
         run: ./tools/build_windows_release.ps1

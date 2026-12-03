@@ -1,6 +1,31 @@
 #pragma once
 #include <QtWidgets>
+#include <algorithm>
 namespace hexagon {
+class FeedbackButton : public QPushButton {
+  public:
+    using QPushButton::QPushButton;
+
+  protected:
+    void enterEvent(QEnterEvent *event) override {
+        QPushButton::enterEvent(event);
+        pointerOver = true;
+        update();
+    }
+    void leaveEvent(QEvent *event) override {
+        QPushButton::leaveEvent(event);
+        pointerOver = false;
+        update();
+    }
+    void initStyleOption(QStyleOptionButton *option) const override {
+        QPushButton::initStyleOption(option);
+        option->state.setFlag(QStyle::State_MouseOver, pointerOver);
+    }
+
+  private:
+    bool pointerOver = false;
+};
+
 // Action rows wrap only on a resize or font change; controls retain identity.
 class ActionLayout : public QHBoxLayout {
   public:
@@ -10,6 +35,9 @@ class ActionLayout : public QHBoxLayout {
     }
     int heightForWidth(int width) const override {
         return arrange(QRect(0, 0, width, 0), false);
+    }
+    int minimumHeightForWidth(int width) const override {
+        return heightForWidth(width);
     }
     QSize minimumSize() const override {
         QSize result;
@@ -92,11 +120,17 @@ class PagedTree : public QTreeWidget {
         perPage = qMax(1, viewport()->height() / qMax(1, rowHeight));
         int total = qMax(1, (topLevelItemCount() + perPage - 1) / perPage);
         page = qBound(0, page, total - 1);
-        for (int i = 0; i < topLevelItemCount(); ++i)
-            topLevelItem(i)->setHidden(i / perPage != page);
+        for (int i = 0; i < topLevelItemCount(); ++i) {
+            auto item = topLevelItem(i);
+            const bool hidden = i / perPage != page;
+            if (item->isHidden() != hidden)
+                item->setHidden(hidden);
+        }
         if (currentItem() && currentItem()->isHidden() && topLevelItemCount())
             setCurrentItem(topLevelItem(page * perPage));
-        counter->setText(QString("第 %1 / %2 页 · %3 条").arg(page + 1).arg(total).arg(topLevelItemCount()));
+        const auto caption = QString("第 %1 / %2 页 · %3 条").arg(page + 1).arg(total).arg(topLevelItemCount());
+        if (counter->text() != caption)
+            counter->setText(caption);
         previous->setEnabled(page > 0);
         next->setEnabled(page + 1 < total);
     }
@@ -168,9 +202,19 @@ class AdaptivePanels : public QWidget {
             grid->setRowStretch(it.key(), wide ? it.value() : 0);
         for (int i = 0; i < panels.size(); ++i) {
             auto widget = panels.at(i);
-            grid->removeWidget(widget);
-            if (wide || i == tabs->currentIndex()) {
-                grid->addWidget(widget, wide ? i / columns : 0, wide ? i % columns : 0);
+            const int position = grid->indexOf(widget);
+            const bool visible = wide || i == tabs->currentIndex();
+            const int row = wide ? i / columns : 0;
+            const int col = wide ? i % columns : 0;
+            if (position >= 0) {
+                int currentRow, currentCol, rowSpan, colSpan;
+                grid->getItemPosition(position, &currentRow, &currentCol, &rowSpan, &colSpan);
+                if (visible && currentRow == row && currentCol == col)
+                    continue;
+                delete grid->takeAt(position);
+            }
+            if (visible) {
+                grid->addWidget(widget, row, col);
                 widget->show();
             } else {
                 widget->hide();
@@ -202,17 +246,24 @@ class CardPager : public QWidget {
         layout->setSpacing(8);
         body = new QWidget;
         layout->addWidget(body, 1);
-        grid = new QGridLayout(body);
+        auto bodyLayout = new QVBoxLayout(body);
+        bodyLayout->setContentsMargins(0, 0, 0, 0);
+        bodyLayout->setSpacing(0);
+        grid = new QGridLayout;
         grid->setContentsMargins(0, 0, 0, 0);
         grid->setSpacing(8);
+        bodyLayout->addLayout(grid);
+        bodyLayout->addStretch(1);
         empty = new QLabel;
         empty->setWordWrap(true);
         grid->addWidget(empty, 0, 0);
         footer = new QWidget;
         auto actions = new QHBoxLayout(footer);
         actions->setContentsMargins(0, 0, 0, 0);
-        previous = new QPushButton("上一页");
-        next = new QPushButton("下一页");
+        previous = new FeedbackButton("上一页");
+        next = new FeedbackButton("下一页");
+        previous->setCursor(Qt::PointingHandCursor);
+        next->setCursor(Qt::PointingHandCursor);
         counter = new QLabel;
         actions->addWidget(previous);
         actions->addWidget(counter, 1, Qt::AlignCenter);
@@ -220,74 +271,202 @@ class CardPager : public QWidget {
         layout->addWidget(footer);
         connect(previous, &QPushButton::clicked, this, [this] {
             --page;
-            arrange();
+            showPage();
         });
         connect(next, &QPushButton::clicked, this, [this] {
             ++page;
-            arrange();
+            showPage();
         });
     }
+    QSize minimumSizeHint() const override {
+        return QSize(0, 0);
+    }
+    void setCardActionsEnabled(bool enabled) {
+        body->setEnabled(enabled);
+    }
+    void setEmptyMessage(const QString &message) {
+        if (empty->text() != message)
+            empty->setText(message);
+    }
     void setCards(QList<QWidget *> items, const QString &emptyMessage) {
-        for (auto widget : cards) {
-            grid->removeWidget(widget);
-            widget->hide();
+        clearVisibleCards();
+        for (auto widget : allCards)
             widget->deleteLater();
-        }
-        cards = std::move(items);
-        for (auto widget : cards) {
+        allCards = std::move(items);
+        for (auto widget : allCards) {
             widget->setParent(body);
             widget->hide();
         }
-        empty->setText(emptyMessage);
-        arrange();
+        setEmptyMessage(emptyMessage);
+        previous->setEnabled(false);
+        next->setEnabled(false);
+        measuredWidth = -1;
+        applyFilter();
     }
-    void arrange() {
-        const int width = qMax(1, body->width());
-        const int columns = preferredCardWidth ? qBound(1, width / preferredCardWidth, maximumColumns) : 1;
-        int rowHeight = fontMetrics().height() * 2 + 40;
-        const int cardWidth = width / columns - 8;
-        for (auto widget : cards) {
-            const int height = widget->heightForWidth(cardWidth);
-            rowHeight = qMax(rowHeight, qMax(widget->sizeHint().height(), height));
-        }
-        const int available = height() - footer->sizeHint().height() - 8;
-        const int perPage = qMax(1, (available + 8) / (rowHeight + 8)) * columns;
-        const int pages = qMax(1, (int(cards.size()) + perPage - 1) / perPage);
-        page = qBound(0, page, pages - 1);
-        for (int column = 0; column < maximumColumns; ++column)
-            grid->setColumnStretch(column, column < columns ? 1 : 0);
-        for (int i = 0; i < cards.size(); ++i) {
-            auto widget = cards.at(i);
-            const int offset = i - page * perPage;
-            grid->removeWidget(widget);
-            if (offset >= 0 && offset < perPage) {
-                grid->addWidget(widget, offset / columns, offset % columns, Qt::AlignTop);
-                widget->show();
-            } else {
-                widget->hide();
-            }
-        }
-        grid->setAlignment(Qt::AlignTop);
-        empty->setVisible(cards.isEmpty());
-        footer->setVisible(pages > 1);
-        previous->setEnabled(page > 0);
-        next->setEnabled(page + 1 < pages);
-        counter->setText(QString("%1 / %2 页 · %3 项").arg(page + 1).arg(pages).arg(cards.size()));
+    void setFilterText(const QString &text) {
+        if (filterText == text)
+            return;
+        filterText = text;
+        pageAnchor = 0;
+        applyFilter();
+    }
+    void invalidateCardSize(QWidget *widget) {
+        heights.remove(widget);
+        rowsDirty = true;
+        scheduleArrange();
+    }
+    void invalidateCardSizes() {
+        measuredWidth = -1;
+        scheduleArrange();
+    }
+
+  private:
+    void applyFilter() {
+        cards = allCards;
+        if (!filterText.isEmpty())
+            cards.removeIf([this](QWidget *card) {
+                return !card->property("searchText").toString().contains(filterText, Qt::CaseInsensitive);
+            });
+        rowsDirty = true;
+        visibleFirst = -1;
+        if (isVisible())
+            arrange();
+        else
+            scheduleArrange();
     }
 
   protected:
     void resizeEvent(QResizeEvent *event) override {
         QWidget::resizeEvent(event);
-        QTimer::singleShot(0, this, [this] { arrange(); });
+        scheduleArrange();
+    }
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        scheduleArrange();
+    }
+    void changeEvent(QEvent *event) override {
+        QWidget::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+            invalidateCardSizes();
     }
 
   private:
-    int preferredCardWidth, maximumColumns, page = 0;
+    void scheduleArrange() {
+        if (arrangePending)
+            return;
+        arrangePending = true;
+        QTimer::singleShot(0, this, [this] {
+            arrangePending = false;
+            if (isVisible())
+                arrange();
+        });
+    }
+
+    void arrange() {
+        const int width = contentsRect().width();
+        if (width != measuredWidth) {
+            measuredWidth = width;
+            heights.clear();
+            rowsDirty = true;
+        }
+        if (rowsDirty) {
+            rowsDirty = false;
+            columns = preferredCardWidth ? qBound(1, width / preferredCardWidth, maximumColumns) : 1;
+            const int gap = grid->horizontalSpacing();
+            const int cardWidth = qMax(1, (width - (columns - 1) * gap) / columns);
+            rowHeights.clear();
+            for (int i = 0; i < cards.size(); ++i) {
+                auto widget = cards.at(i);
+                int cardHeight = heights.value(widget, -1);
+                if (cardHeight < 0) {
+                    widget->ensurePolished();
+                    cardHeight = widget->heightForWidth(cardWidth);
+                    if (cardHeight < 0)
+                        cardHeight = widget->sizeHint().height();
+                    cardHeight = qBound(widget->minimumHeight(), cardHeight, widget->maximumHeight());
+                    heights.insert(widget, cardHeight);
+                }
+                if (i % columns == 0)
+                    rowHeights.append(cardHeight);
+                else
+                    rowHeights.last() = qMax(rowHeights.last(), cardHeight);
+            }
+        }
+
+        const int gap = grid->verticalSpacing();
+        int totalHeight = qMax(0, int(rowHeights.size()) - 1) * gap;
+        for (int rowHeight : rowHeights)
+            totalHeight += rowHeight;
+        const int available = contentsRect().height();
+        const int pageHeight = available - footer->sizeHint().height() - layout()->spacing();
+        pageStarts = {0};
+        if (totalHeight > available) {
+            int used = 0;
+            for (int row = 0; row < rowHeights.size(); ++row) {
+                const int rowHeight = rowHeights.at(row);
+                if (used > 0 && used + gap + rowHeight > pageHeight) {
+                    pageStarts.append(row * columns);
+                    used = 0;
+                }
+                used += (used ? gap : 0) + rowHeight;
+            }
+        }
+        pageStarts.append(int(cards.size()));
+        page = int(std::upper_bound(pageStarts.cbegin(), pageStarts.cend() - 1, pageAnchor) -
+                   pageStarts.cbegin()) - 1;
+        showPage();
+    }
+
+    void clearVisibleCards() {
+        for (int i = grid->count() - 1; i >= 0; --i) {
+            auto widget = grid->itemAt(i)->widget();
+            if (widget != empty) {
+                delete grid->takeAt(i);
+                widget->hide();
+            }
+        }
+        visibleFirst = -1;
+    }
+
+    void showPage() {
+        const int pages = int(pageStarts.size()) - 1;
+        page = qBound(0, page, pages - 1);
+        const int first = pageStarts.at(page);
+        const int count = pageStarts.at(page + 1) - first;
+        pageAnchor = first;
+        if (first != visibleFirst || count != visibleCount || columns != visibleColumns) {
+            clearVisibleCards();
+            for (int column = 0; column < maximumColumns; ++column)
+                grid->setColumnStretch(column, column < columns ? 1 : 0);
+            for (int offset = 0; offset < count; ++offset) {
+                auto widget = cards.at(first + offset);
+                grid->addWidget(widget, offset / columns, offset % columns);
+                widget->show();
+            }
+            visibleFirst = first;
+            visibleCount = count;
+            visibleColumns = columns;
+        }
+        empty->setVisible(cards.isEmpty());
+        footer->setVisible(pages > 1);
+        previous->setEnabled(page > 0);
+        next->setEnabled(page + 1 < pages);
+        const auto caption = QString("%1 / %2 页 · %3 项").arg(page + 1).arg(pages).arg(cards.size());
+        if (counter->text() != caption)
+            counter->setText(caption);
+    }
+
+    int preferredCardWidth, maximumColumns, page = 0, pageAnchor = 0, columns = 1, measuredWidth = -1;
+    int visibleFirst = -1, visibleCount = 0, visibleColumns = 0;
+    bool arrangePending = false, rowsDirty = true;
+    QString filterText;
+    QHash<QWidget *, int> heights;
+    QList<int> rowHeights, pageStarts{0, 0};
     QWidget *body, *footer;
     QGridLayout *grid;
     QLabel *empty, *counter;
     QPushButton *previous, *next;
-    QList<QWidget *> cards;
+    QList<QWidget *> allCards, cards;
 };
 
 } // namespace hexagon

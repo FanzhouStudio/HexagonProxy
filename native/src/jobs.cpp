@@ -1,4 +1,5 @@
 #include "jobs.h"
+#include <QtConcurrent>
 #include <QtNetwork>
 #include <windows.h>
 namespace hexagon {
@@ -34,7 +35,7 @@ void runProcess(QObject *owner, const QString &program, const QStringList &args,
         *done = true;
         out->append(p->readAllStandardOutput());
         err->append(p->readAllStandardError());
-        cb(code, *out, *err);
+        cb(p->property("timedOut").toBool() ? -2 : code, *out, *err);
         p->deleteLater();
     };
     QObject::connect(p, &QProcess::finished, p, [finish](int code, QProcess::ExitStatus) { finish(code); });
@@ -44,8 +45,10 @@ void runProcess(QObject *owner, const QString &program, const QStringList &args,
     });
     if (timeout > 0)
         QTimer::singleShot(timeout, p, [p, done] {
-            if (!*done)
+            if (!*done) {
+                p->setProperty("timedOut", true);
                 p->kill();
+            }
         });
     p->start(program, args);
 }
@@ -56,9 +59,6 @@ void HelperRunner::run(const QString &helper, QStringList args, JsonCallback cb,
     QStringList all = {"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
                        "-File",   script};
     all << args << "-ResultPath" << result;
-    // Transaction helpers must finish their own rollback. Timeout is handled by
-    // their implementation, rather than killing midway through a file swap.
-    Q_UNUSED(timeout);
     runProcess(
         this, "powershell.exe", all,
         [=](int code, QByteArray, QByteArray err) {
@@ -66,27 +66,40 @@ void HelperRunner::run(const QString &helper, QStringList args, JsonCallback cb,
             auto value = readObject(result, &parseError);
             QFile::remove(result);
             QFile::remove(result + ".progress");
-            if (value.isEmpty())
+            if (code == -2)
+                value = {{"ok", false}, {"message", "读取状态超时，请重试。"}};
+            else if (value.isEmpty())
                 value = {{"ok", false},
                          {"message", QString("操作助手退出（%1）：%2 %3")
                                          .arg(code)
                                          .arg(QString::fromUtf8(err).left(1500), parseError)}};
             cb(value);
         },
-        0);
+        timeout);
 }
 Http::Http(QObject *parent) : QObject(parent), manager(this) {
     manager.setProxy(QNetworkProxy::NoProxy);
 }
 void Http::get(QUrl url, BytesCallback cb, int timeout, bool systemProxy) {
-    bool usesProxy = false;
-    if (systemProxy) {
-        QNetworkProxyQuery query(url);
-        const auto p = QNetworkProxyFactory::systemProxyForQuery(query);
-        manager.setProxy(p.isEmpty() ? QNetworkProxy::NoProxy : p.first());
-        usesProxy = manager.proxy().type() != QNetworkProxy::NoProxy;
-    } else
-        manager.setProxy(QNetworkProxy::NoProxy);
+    if (!systemProxy) {
+        getWithProxy(url, std::move(cb), timeout, QNetworkProxy::NoProxy);
+        return;
+    }
+    auto lookup = new QFutureWatcher<QNetworkProxy>(this);
+    connect(lookup, &QFutureWatcher<QNetworkProxy>::finished, this,
+            [this, lookup, url, cb = std::move(cb), timeout]() mutable {
+                const auto proxy = lookup->result();
+                lookup->deleteLater();
+                getWithProxy(url, std::move(cb), timeout, proxy);
+            });
+    lookup->setFuture(QtConcurrent::run([url] {
+        const auto proxies = QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(url));
+        return proxies.isEmpty() ? QNetworkProxy(QNetworkProxy::NoProxy) : proxies.first();
+    }));
+}
+void Http::getWithProxy(QUrl url, BytesCallback cb, int timeout, const QNetworkProxy &proxy) {
+    manager.setProxy(proxy);
+    const bool usesProxy = proxy.type() != QNetworkProxy::NoProxy;
     request(
         url, "GET", {}, {},
         [this, url, cb = std::move(cb), timeout, usesProxy](QByteArray data, QString error) {
@@ -109,7 +122,7 @@ void Http::request(QUrl url, const QByteArray &method, const QByteArray &body,
                    const QList<QNetworkReply::RawHeaderPair> &headers, BytesCallback cb, int timeout) {
     QNetworkRequest req(url);
     req.setTransferTimeout(timeout);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "HexagonProxy/0.5.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "HexagonProxy/0.6.0");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     for (const auto &h : headers)
         req.setRawHeader(h.first, h.second);

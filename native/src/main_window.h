@@ -1,8 +1,6 @@
 #pragma once
 #include "accounts.h"
-#include "linux_workspace.h"
 #include "proxy.h"
-#include "web_workspace.h"
 #include <QtWidgets>
 namespace hexagon {
 class CardPager;
@@ -28,7 +26,6 @@ class MainWindow : public QMainWindow {
     Storage &store;
     ProxyService proxy;
     AccountsService accounts;
-    LinuxWorkspace linux;
     void applyTheme();
     void showPage(int index);
     void appendLog(const QString &text);
@@ -43,6 +40,8 @@ class MainWindow : public QMainWindow {
     QListWidget *navigation = nullptr;
     QStackedWidget *pages = nullptr;
     QLabel *title = nullptr, *statusPill = nullptr, *notification = nullptr;
+    QStackedWidget *titleContent = nullptr;
+    QTimer notificationTimer;
     QLabel *activeSubscription = nullptr, *dashboardStatus = nullptr;
     QButtonGroup *modeButtons = nullptr;
     QPlainTextEdit *logView = nullptr, *terminalOutput = nullptr;
@@ -61,38 +60,47 @@ class MainWindow : public QMainWindow {
     CardPager *nodeCards = nullptr, *subscriptionCards = nullptr, *codexCards = nullptr,
               *antigravityCards = nullptr;
     QLabel *currentNode = nullptr;
-    QPushButton *batchTest = nullptr;
+    QPushButton *batchTest = nullptr, *refreshNodeButton = nullptr;
+    bool manualNodeRefresh = false;
+    quint64 nodeTestGeneration = 0;
     QQueue<QPair<QString, QString>> pendingTests;
+    QSet<QPair<QString, QString>> scheduledTests;
     QHash<QString, QHash<QString, QString>> nodeDelays;
-    QHash<QString, QPointer<QLabel>> nodeDelayLabels;
+    struct NodeCard {
+        QFrame *frame;
+        QLabel *delay;
+        QPushButton *test, *backup, *select;
+    };
+    QHash<QString, NodeCard> nodeCardViews;
     int runningTests = 0;
     void runNodeTests();
+    void queueNodeTest(const QString &group, const QString &node);
+    void updateNodeTest(const QString &group, const QString &node, const QString &status);
     QLineEdit *nodeFilter = nullptr;
     QComboBox *groupChoice = nullptr;
     QLineEdit *subscriptionName = nullptr, *subscriptionSource = nullptr, *codexName = nullptr,
               *antigravityName = nullptr, *antigravityExe = nullptr;
     QTreeWidget *quotaTree = nullptr;
-    QLabel *accountMessage = nullptr, *proxyMessage = nullptr, *codexStatus = nullptr;
+    QLabel *accountBusyStatus = nullptr, *proxyMessage = nullptr, *codexStatus = nullptr;
+    QList<QWidget *> accountActionRows;
     QDialog *quotaDialog = nullptr;
     QLabel *quotaMessage = nullptr;
-    QSlider *diskSlider = nullptr, *fontSlider = nullptr;
-    QTabWidget *linuxTabs = nullptr;
-    WebWorkspace *linuxWeb = nullptr;
-    QLineEdit *linuxDirectory = nullptr;
-    QPushButton *linuxChooseDirectory = nullptr, *linuxApplyDirectory = nullptr;
-    QLabel *diskLabel = nullptr, *diskStatus = nullptr, *diskUsage = nullptr, *diskError = nullptr,
-           *fontLabel = nullptr;
-    QPushButton *diskStart = nullptr, *diskStop = nullptr, *diskOpen = nullptr, *diskReset = nullptr;
+    QSlider *fontSlider = nullptr;
+    QLabel *fontLabel = nullptr;
     QComboBox *themes = nullptr, *closeChoice = nullptr;
     QSpinBox *mixedSpin = nullptr, *controllerSpin = nullptr;
     QCheckBox *systemCheck = nullptr, *tunCheck = nullptr, *petCheck = nullptr, *startupCheck = nullptr;
     QLabel *coreStatus = nullptr;
     QSystemTrayIcon tray;
     bool quitting = false, testMode = false, backendsStopping = false, terminalStopPending = false;
-    QTimer closeDeadline;
     QJsonObject theme;
     QList<QJsonObject> themeCatalog;
-    QByteArray codexViewKey, antiViewKey;
+    QJsonObject codexViewKey, antiViewKey;
+    QHash<QString, QLabel *> usageStatus;
+    QString codexCurrentName;
+    bool nodesConnected = false;
+    QJsonObject nodeViewKey;
+    bool antigravityInspected = false;
     QString selectedQuota;
     QWidget *page(const QString &heading, const QString &description, QVBoxLayout **layout);
     QWidget *card(QVBoxLayout *parent, const QString &heading, QVBoxLayout **layout);
@@ -103,17 +111,17 @@ class MainWindow : public QMainWindow {
     void buildSubscriptions();
     void buildRouting();
     void buildTerminal();
-    void buildLinux();
     void buildCodex();
     void buildAntigravity();
     void buildSettings();
+    void addTcpSettings(QLayout *row);
     void releasePort(int port);
     void refreshProxy();
     void refreshNodes();
     void refreshSubscriptions();
     void refreshRouting();
     void refreshAccounts();
-    void refreshLinux();
+    void inspectAntigravityIfVisible();
     void refreshQuotas();
     void refreshPresets();
     void runTerminal();
@@ -124,6 +132,7 @@ class MainWindow : public QMainWindow {
     void updateTraffic(QJsonObject state);
     QString selectedId(QTreeWidget *tree) const;
     void showMessage(const QString &text, bool ok = false);
+    void updateNotificationText();
     void saveSettings();
     bool confirm(const QString &title, const QString &text);
 };

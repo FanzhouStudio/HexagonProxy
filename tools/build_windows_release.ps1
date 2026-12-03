@@ -2,10 +2,6 @@ param([switch]$SkipTests)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
-if(-not(Test-Path -LiteralPath 'third_party/linux_runtime/runtime.zip')){
-    & node tools/build_linux_runtime.mjs
-    if($LASTEXITCODE -ne 0){throw 'Offline Linux runtime build failed'}
-}
 & ./tools/build_native.ps1 -Package -SkipTests:$SkipTests
 if($LASTEXITCODE -ne 0){throw 'Native build or package failed'}
 $dist=Join-Path $root 'dist'

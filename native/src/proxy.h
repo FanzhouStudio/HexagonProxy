@@ -25,6 +25,7 @@ class ProxyService : public QObject {
     void downloadCore(bool releasePage = false);
     void request(const QString &endpoint, const QByteArray &method, const QJsonObject &body, JsonCallback cb);
     void refresh();
+    void refreshNodeList();
     void setMode(const QString &value);
     void selectNode(const QString &group, const QString &node);
     void testNode(const QString &node, JsonCallback cb);
@@ -41,6 +42,8 @@ class ProxyService : public QObject {
   signals:
     void changed();
     void nodesChanged();
+    void nodeListFinished(QString error);
+    void errorOccurred(QString message);
     void subscriptionsChanged();
     void logged(QString message);
     void trafficChanged(QJsonObject state);
@@ -56,6 +59,8 @@ class ProxyService : public QObject {
     int healthFailures = 0;
     quint64 generation = 0;
     bool probePending = false;
+    bool nodesLoaded = false, nodeRequestPending = false;
+    bool trafficRequestPending = false;
     int nodeFailures = 0;
     QElapsedTimer lastSwitch;
     void tryBackup(QStringList candidates, int index, QString group, QString current, quint64 epoch);

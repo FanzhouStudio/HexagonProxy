@@ -15,7 +15,8 @@ class HelperRunner : public QObject {
     Q_OBJECT
   public:
     explicit HelperRunner(Storage &storage, QObject *parent = nullptr) : QObject(parent), store(storage) {}
-    void run(const QString &helper, QStringList args, JsonCallback callback, int timeout = 120000);
+    // Only read-only operations opt into forced termination.
+    void run(const QString &helper, QStringList args, JsonCallback callback, int timeout = 0);
     Storage &store;
 };
 class Http : public QObject {
@@ -27,5 +28,8 @@ class Http : public QObject {
                  const QList<QNetworkReply::RawHeaderPair> &headers, BytesCallback callback,
                  int timeout = 10000);
     QNetworkAccessManager manager;
+
+  private:
+    void getWithProxy(QUrl url, BytesCallback callback, int timeout, const QNetworkProxy &proxy);
 };
 } // namespace hexagon

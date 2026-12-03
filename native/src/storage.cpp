@@ -58,9 +58,6 @@ Storage::Storage(QString overrideRoot, QString overrideLegacy) {
     if (!parseError.isEmpty())
         throw std::runtime_error(parseError.toStdString());
 }
-QString Storage::linuxRoot() const {
-    return settings.value("linux_path").toString(file("linux_workspace"));
-}
 void Storage::importLegacy() {
     if (settings.value("migration_version").toInt() >= 1) {
         migrateSubscriptions();
@@ -112,8 +109,6 @@ void Storage::importLegacy() {
         settings["antigravity_state_root"] = QDir(legacy).filePath("runtime/antigravity-proxy/installations");
     if (QFile::exists(QDir(legacy).filePath("runtime/mihomo.exe")))
         settings["core_source"] = QDir(legacy).filePath("runtime/mihomo.exe");
-    if (QFile::exists(QDir(legacy).filePath("linux_workspace/linux.qcow2")))
-        settings["linux_path"] = QDir(legacy).filePath("linux_workspace");
     settings["mixed_port"] =
         legacyValue(QDir(legacy).filePath("proxy_settings.cfg"), "network/mixed_port", "7890").toInt();
     settings["controller_port"] =

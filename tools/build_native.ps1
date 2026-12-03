@@ -16,7 +16,7 @@ foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnv
 $cmake=Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 $ninja=Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
 $qt=Join-Path $root 'build/native-toolchain/Qt'
-if(-not(Test-Path -LiteralPath (Join-Path $qt 'bin/Qt6Core.dll')) -or -not(Test-Path -LiteralPath (Join-Path $root 'build/native-toolchain/webview2/build/native/include/WebView2.h')) -or -not(Test-Path -LiteralPath (Join-Path $root 'build/native-toolchain/yaml-cpp/CMakeLists.txt'))){& node tools/setup_native_toolchain.mjs;if($LASTEXITCODE -ne 0){throw 'Qt/native dependency setup failed'}}
+if(-not(Test-Path -LiteralPath (Join-Path $qt 'bin/Qt6Core.dll')) -or -not(Test-Path -LiteralPath (Join-Path $root 'build/native-toolchain/yaml-cpp/CMakeLists.txt'))){& node tools/setup_native_toolchain.mjs;if($LASTEXITCODE -ne 0){throw 'Qt/native dependency setup failed'}}
 $env:PATH=(Join-Path $qt 'bin')+';'+$env:PATH
 & $cmake -S $root -B (Join-Path $root 'build/native') -G Ninja '-DCMAKE_BUILD_TYPE=Release' "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_MAKE_PROGRAM=$ninja"
 if($LASTEXITCODE -ne 0){throw 'CMake configuration failed'}
