@@ -23,6 +23,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
   public:
     MainWindow(Storage &storage, bool testMode = false);
+    ~MainWindow() override;
     Storage &store;
     ProxyService proxy;
     AccountsService accounts;
@@ -91,6 +92,7 @@ class MainWindow : public QMainWindow {
     QSpinBox *mixedSpin = nullptr, *controllerSpin = nullptr;
     QCheckBox *systemCheck = nullptr, *tunCheck = nullptr, *petCheck = nullptr, *startupCheck = nullptr;
     QLabel *coreStatus = nullptr;
+    QPushButton *bundledCoreButton = nullptr, *updateCoreButton = nullptr, *restartCoreButton = nullptr;
     QSystemTrayIcon tray;
     bool quitting = false, testMode = false, backendsStopping = false, terminalStopPending = false;
     QJsonObject theme;

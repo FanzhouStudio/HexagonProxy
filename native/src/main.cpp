@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "packaged_startup.h"
 #include <QLockFile>
 using namespace hexagon;
 int main(int argc, char **argv) {
@@ -12,8 +13,10 @@ int main(int argc, char **argv) {
         QLockFile lock(storage.file("native.lock"));
         lock.setStaleLockTime(0);
         const bool smoke = app.arguments().contains("--smoke-test");
+        const bool trayStart = app.arguments().contains("--tray-start") || wasActivatedAtLogin();
         if (!smoke && !lock.tryLock(50)) {
-            QMessageBox::information(nullptr, "HexagonProxy", "C++ 客户端已经运行，请从托盘打开。");
+            if (!trayStart)
+                QMessageBox::information(nullptr, "HexagonProxy", "C++ 客户端已经运行，请从托盘打开。");
             return 0;
         }
         storage.importLegacy();
@@ -23,7 +26,7 @@ int main(int argc, char **argv) {
             storage.saveSettings();
         }
         MainWindow window(storage, smoke);
-        if (!app.arguments().contains("--tray-start"))
+        if (!trayStart)
             window.show();
         if (smoke)
             QTimer::singleShot(1000, &window, [&window] { window.requestClose(true); });

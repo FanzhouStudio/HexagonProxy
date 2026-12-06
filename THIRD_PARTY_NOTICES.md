@@ -26,7 +26,8 @@ HexagonProxy随安装包分发下列独立程序。它们与HexagonProxy UI 进�
 ## Mihomo
 
 - 项目：https://github.com/MetaCubeX/mihomo
-- 对应源码：https://github.com/MetaCubeX/mihomo
+- 内置 Windows x64 兼容内核：上游原版 [v1.19.34 发布包](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34)；随客户端提供原始 ZIP。版本、文件名和上游发布文件的 SHA-256 见 `third_party/mihomo/manifest.json`。
+- 内置版本的对应源码：[v1.19.34 源码归档](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.34.tar.gz)。通过应用在线更新的版本以相应的上游发行标签为准。
 - 许可证：GNU General Public License version 3
 - 许可证全文：源码仓库和发布包中的 `third_party/Mihomo-LICENSE.txt`
 

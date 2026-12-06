@@ -272,6 +272,18 @@ ProxyService::ProxyService(Storage &storage, QObject *parent)
 QString ProxyService::corePath() const {
     return store.runtime("mihomo.exe");
 }
+QString ProxyService::pendingCorePath() const {
+    return store.runtime("mihomo.pending.exe");
+}
+bool ProxyService::hasPendingCore() const {
+    return QFileInfo(pendingCorePath()).isFile();
+}
+// Source and destination are on the same volume. A sharing violation leaves the current core intact.
+static bool moveCore(const QString &source, const QString &destination, bool replace) {
+    return MoveFileExW(reinterpret_cast<LPCWSTR>(source.utf16()),
+                       reinterpret_cast<LPCWSTR>(destination.utf16()),
+                       MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0));
+}
 QString ProxyService::controlSecret() const {
     return store.settings.value("controller_secret").toString();
 }
@@ -282,7 +294,7 @@ void ProxyService::fail(const QString &m) {
     emit changed();
 }
 void ProxyService::start(bool useSystemProxy) {
-    if (busy || process.state() != QProcess::NotRunning)
+    if (busy || downloading || installingBundle || applyingPending || process.state() != QProcess::NotRunning)
         return;
     QTcpServer a, b;
     if (!a.listen(QHostAddress::LocalHost, store.mixedPort()) ||
@@ -315,29 +327,59 @@ void ProxyService::start(bool useSystemProxy) {
     lastError.clear();
     emit changed();
     QDir().mkpath(store.runtime());
+    if (hasPendingCore()) {
+        applyingPending = true;
+        setCoreStatus("正在启用已下载的更新…");
+        const auto pending = pendingCorePath();
+        runProcess(
+            this, pending, {"-v"},
+            [this, epoch, pending](int code, QByteArray out, QByteArray) {
+                applyingPending = false;
+                if (epoch != generation)
+                    return;
+                if (code || !out.toLower().contains("mihomo")) {
+                    QFile::remove(pending);
+                    setCoreStatus("待启用的内核验证失败，继续使用原内核。");
+                } else if (!moveCore(pending, corePath(), true)) {
+                    setCoreStatus("当前内核文件被占用，保留更新供下次启动时重试。");
+                    if (!QFileInfo(corePath()).isFile()) {
+                        busy = false;
+                        fail("无法启用暂存的 Mihomo 内核，请检查运行目录的访问权限。");
+                        return;
+                    }
+                } else {
+                    setCoreStatus("已启用更新：" + QString::fromUtf8(out).section('\n', 0, 0).trimmed());
+                }
+                prepareInstalledCore(epoch);
+            },
+            10000);
+        return;
+    }
+    prepareInstalledCore(epoch);
+}
+void ProxyService::prepareInstalledCore(quint64 epoch) {
     if (!QFile::exists(corePath())) {
         auto source = store.settings.value("core_source").toString();
-        if (source.isEmpty() || !QFile::exists(source)) {
-            busy = false;
-            fail("尚未安装 Mihomo 内核，请到设置下载。");
+        if (source.isEmpty() || !QFileInfo(source).isFile()) {
+            beginBundleInstall(false, epoch);
             return;
         }
+        auto temp = std::make_shared<QTemporaryDir>(store.runtime("core-import-XXXXXX"));
+        const auto candidate = temp->filePath("legacy.exe");
         auto watcher = new QFutureWatcher<bool>(this);
-        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, epoch] {
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, epoch, temp, candidate] {
             bool ok = watcher->result();
             watcher->deleteLater();
             if (epoch != generation)
                 return;
-            if (ok)
+            if ((ok && moveCore(candidate, corePath(), false)) || QFileInfo(corePath()).isFile())
                 launchPrepared();
-            else {
-                busy = false;
-                fail("无法导入旧版内核，原文件未修改。");
-            }
+            else
+                beginBundleInstall(false, epoch);
         });
-        auto target = corePath();
-        watcher->setFuture(
-            QtConcurrent::run([source, target] { return writeBytes(target, readBytes(source)); }));
+        watcher->setFuture(QtConcurrent::run([source, temp, candidate] {
+            return temp->isValid() && QFileInfo(source).size() > 0 && QFile::copy(source, candidate);
+        }));
     } else
         launchPrepared();
 }
@@ -844,20 +886,21 @@ QJsonArray coreAssetsFromHtml(const QByteArray &html) {
     return assets;
 }
 void ProxyService::downloadCore(bool releasePage) {
-    if (busy || process.state() != QProcess::NotRunning) {
-        fail("请先断开代理并等待当前操作完成。");
+    if (downloading || installingBundle || applyingPending || busy ||
+        (!connected && process.state() != QProcess::NotRunning)) {
+        fail("请等待当前内核操作完成后再更新。");
         return;
     }
-    busy = true;
+    updateProxyPort = connected ? store.mixedPort() : 0;
+    busy = !connected;
     downloading = true;
     lastError.clear();
-    emit changed();
-    emit logged("正在查询 Mihomo 官方发布…");
+    setCoreStatus(connected ? "正在通过当前代理查询 Mihomo 官方发布…" : "正在查询 Mihomo 官方发布…");
     if (releasePage) {
         downloadCoreFromReleasePage("使用官方发布页通道");
         return;
     }
-    downloads.get(
+    fetchCoreUrl(
         QUrl("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"),
         [this](QByteArray data, QString error) {
             auto selected =
@@ -871,71 +914,200 @@ void ProxyService::downloadCore(bool releasePage) {
                                   selected.value("digest").toString().mid(7),
                                   selected.value("name").toString());
         },
-        20000, true);
+        20000);
+}
+void ProxyService::fetchCoreUrl(QUrl url, BytesCallback callback, int timeout) {
+    if (!updateProxyPort) {
+        coreDownloads.get(url, std::move(callback), timeout, true);
+        return;
+    }
+    coreDownloads.manager.setProxy(
+        QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", quint16(updateProxyPort)));
+    coreDownloads.request(url, "GET", {}, {}, std::move(callback), timeout);
 }
 void ProxyService::downloadCoreFromReleasePage(const QString &apiError) {
     emit logged("API 查询未完成，改用 GitHub 官方发布页：" + apiError);
-    downloads.get(
+    fetchCoreUrl(
         QUrl("https://github.com/MetaCubeX/mihomo/releases/latest"),
         [this, apiError](QByteArray html, QString error) {
             auto tag =
                 QRegularExpression("/MetaCubeX/mihomo/releases/expanded_assets/(v[0-9][a-zA-Z0-9.\\-]*)")
                     .match(QString::fromUtf8(html));
             if (!error.isEmpty() || !tag.hasMatch()) {
-                busy = false;
-                downloading = false;
-                fail("查询官方发布失败。API：" + apiError + "；发布页：" +
-                     (error.isEmpty() ? "未识别发布标签" : error));
+                finishCoreOperation({}, "查询官方发布失败。API：" + apiError + "；发布页：" +
+                                            (error.isEmpty() ? "未识别发布标签" : error));
                 return;
             }
-            downloads.get(
+            fetchCoreUrl(
                 QUrl("https://github.com/MetaCubeX/mihomo/releases/expanded_assets/" + tag.captured(1)),
                 [this](QByteArray assets, QString failure) {
                     auto selected = selectWindowsCore(coreAssetsFromHtml(assets));
                     if (!failure.isEmpty() || selected.isEmpty()) {
-                        busy = false;
-                        downloading = false;
-                        fail("读取官方 Windows x64 下载资源失败：" +
-                             (failure.isEmpty() ? "未识别 ZIP/GZIP 地址或 SHA256，请稍后重试" : failure));
+                        finishCoreOperation(
+                            {},
+                            "读取官方 Windows x64 下载资源失败：" +
+                                (failure.isEmpty() ? "未识别 ZIP/GZIP 地址或 SHA256，请稍后重试" : failure));
                         return;
                     }
                     installDownloadedCore(selected.value("browser_download_url").toString(),
                                           selected.value("digest").toString().mid(7),
                                           selected.value("name").toString());
                 },
-                20000, true);
+                20000);
         },
-        20000, true);
+        20000);
+}
+void ProxyService::setCoreStatus(const QString &status) {
+    coreInstallStatus = status;
+    emit logged(status);
+    emit changed();
+}
+void ProxyService::finishCoreOperation(QString status, QString error) {
+    installingBundle = downloading = busy = false;
+    updateProxyPort = 0;
+    if (error.isEmpty()) {
+        setCoreStatus(status);
+    } else {
+        coreInstallStatus = error;
+        fail(error);
+    }
 }
 void ProxyService::installDownloadedCore(const QString &url, const QString &digest, const QString &name) {
-    emit logged("正在下载 Mihomo：" + name);
-    downloads.get(
+    setCoreStatus("正在下载 Mihomo（已收 0.0 MiB）：" + name);
+    coreDownloads.progress = [this, lastUpdate = QElapsedTimer()](qint64 received, qint64 total) mutable {
+        if (received <= 0 || (received != total && lastUpdate.isValid() && lastUpdate.elapsed() < 500))
+            return;
+        lastUpdate.start();
+        const auto mib = [](qint64 bytes) { return QString::number(bytes / (1024.0 * 1024.0), 'f', 1); };
+        coreInstallStatus = total > 0 ? QString("正在下载 Mihomo：已收 %1 / %2 MiB").arg(mib(received), mib(total))
+                                      : QString("正在下载 Mihomo：已收 %1 MiB").arg(mib(received));
+        emit coreDownloadProgress(coreInstallStatus);
+    };
+    fetchCoreUrl(
         QUrl(url),
         [this, digest, name](QByteArray data, QString error) {
+            coreDownloads.progress = {};
             if (!error.isEmpty()) {
-                busy = false;
-                downloading = false;
-                fail(error);
+                finishCoreOperation({}, error);
                 return;
             }
-            if (digest.isEmpty() ||
-                QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()) !=
-                    digest) {
-                busy = false;
-                downloading = false;
-                fail("内核下载缺少校验摘要或 SHA256 不匹配，未安装。");
-                return;
-            }
-            const auto archive =
-                store.runtime(name.endsWith(".zip") ? "mihomo-download.zip" : "mihomo-download.gz");
-            const auto staged = store.runtime("mihomo-new.exe");
-            if (!writeBytes(archive, data, &error)) {
-                busy = false;
-                downloading = false;
-                fail(error);
-                return;
-            }
-            const auto script = store.runtime("expand-core.ps1");
+            setCoreStatus("正在校验并解压官方内核…");
+            prepareCoreArchive(name, digest, std::move(data), {}, true, {});
+        },
+        30000); // QNetworkRequest transfer timeout measures inactivity, not total download time.
+}
+
+void ProxyService::installBundledCore(bool restore) {
+    if (busy || downloading || installingBundle || applyingPending || connected ||
+        process.state() != QProcess::NotRunning) {
+        fail("请先断开代理并等待当前内核操作完成，再加载内置内核。");
+        return;
+    }
+    lastError.clear();
+    if (hasPendingCore()) {
+        fail("已暂存内核更新，请先启动代理以应用更新。");
+        return;
+    }
+    if (!restore && QFileInfo(corePath()).isFile()) {
+        setCoreStatus("已保留现有内核。");
+        return;
+    }
+    beginBundleInstall(restore, {});
+}
+
+void ProxyService::beginBundleInstall(bool replaceExisting, std::optional<quint64> startEpoch) {
+    installingBundle = busy = true;
+    QDir().mkpath(store.runtime());
+    const auto dir = QDir(resourcePath("third_party/mihomo"));
+    const auto manifest = readObject(dir.filePath("manifest.json"));
+    const auto name = manifest.value("archive").toString();
+    static const QRegularExpression safeName(R"(^[a-zA-Z0-9_.-]+\.(zip|gz)$)");
+    if (!safeName.match(name).hasMatch() || !QFileInfo(dir.filePath(name)).isFile()) {
+        finishCoreOperation({}, "内置内核压缩包缺失，请重新获取完整客户端，或使用在线更新。");
+        return;
+    }
+    setCoreStatus("正在离线加载内置 Mihomo " + manifest.value("version").toString() + "…");
+    prepareCoreArchive(name, manifest.value("sha256").toString(), {}, dir.filePath(name), replaceExisting,
+                       startEpoch);
+}
+
+void ProxyService::prepareCoreArchive(QString name, QString digest, QByteArray bytes, QString localArchive,
+                                      bool replaceExisting, std::optional<quint64> startEpoch) {
+    QDir().mkpath(store.runtime());
+    auto temp = std::make_shared<QTemporaryDir>(store.runtime("core-install-XXXXXX"));
+    if (!temp->isValid()) {
+        finishCoreOperation({}, "无法创建内核临时目录：" + temp->errorString());
+        return;
+    }
+    const auto archive = temp->filePath(name.endsWith(".zip") ? "core.zip" : "core.gz");
+    const auto staged = temp->filePath("candidate.exe");
+    const auto script = temp->filePath("expand.ps1");
+    auto watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [=, this] {
+        auto failure = watcher->result();
+        watcher->deleteLater();
+        if (!failure.isEmpty()) {
+            finishCoreOperation({}, failure);
+            return;
+        }
+        runProcess(
+            this, "powershell.exe",
+            {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script, "-Source",
+             archive, "-Target", staged},
+            [=, this](int code, QByteArray, QByteArray err) {
+                if (code) {
+                    finishCoreOperation({}, "解压内核失败：" + QString::fromUtf8(err).right(1000));
+                    return;
+                }
+                runProcess(
+                    this, staged, {"-v"},
+                    [=, this](int result, QByteArray out, QByteArray err2) {
+                        // temp owns the validated candidate until the atomic move completes.
+                        Q_UNUSED(temp);
+                        if (startEpoch && *startEpoch != generation) {
+                            finishCoreOperation("已取消启动。");
+                            return;
+                        }
+                        if (result || !out.toLower().contains("mihomo")) {
+                            finishCoreOperation({}, "内核可执行文件验证失败：" +
+                                                        QString::fromUtf8(err2).right(1000));
+                            return;
+                        }
+                        const bool defer = downloading && (updateProxyPort != 0 || hasPendingCore() ||
+                                                           process.state() != QProcess::NotRunning);
+                        const auto destination = defer ? pendingCorePath() : corePath();
+                        if (!moveCore(staged, destination, replaceExisting) &&
+                            (replaceExisting || !QFileInfo(destination).isFile())) {
+                            finishCoreOperation(
+                                {}, "无法保存已验证的内核，请检查目录权限或文件占用。原内核已保留。");
+                            return;
+                        }
+                        const auto version = QString::fromUtf8(out).section('\n', 0, 0).trimmed().left(160);
+                        const QString status =
+                            defer ? "更新已暂存，下次启动代理时生效：" + version
+                                  : (installingBundle ? "已加载内置内核：" : "已安装最新内核：") + version;
+                        if (startEpoch) {
+                            installingBundle = false;
+                            setCoreStatus(status);
+                            launchPrepared();
+                        } else {
+                            finishCoreOperation(status);
+                        }
+                    },
+                    10000);
+            });
+    });
+    watcher->setFuture(QtConcurrent::run(
+        [temp, archive, script, digest, bytes = std::move(bytes), localArchive]() mutable -> QString {
+            if (!localArchive.isEmpty())
+                bytes = readBytes(localArchive);
+            if (bytes.isEmpty() || digest.size() != 64 ||
+                QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() !=
+                    digest.toLower().toLatin1())
+                return "内核压缩包 SHA256 不匹配或文件不可读，未安装。";
+            QString error;
+            if (!writeBytes(archive, bytes, &error))
+                return "无法保存临时内核压缩包：" + error;
             const QByteArray extraction = R"PS(param([string]$Source,[string]$Target)
 $ErrorActionPreference='Stop'
 if($Source.EndsWith('.zip')){
@@ -951,49 +1123,9 @@ if($Source.EndsWith('.zip')){
  $o=[IO.File]::Create($Target);try{$g.CopyTo($o)}finally{$o.Dispose();$g.Dispose();$i.Dispose()}
 }
 )PS";
-            if (!writeBytes(script, extraction, &error)) {
-                busy = false;
-                downloading = false;
-                fail("无法准备内核解压：" + error);
-                return;
-            }
-            runProcess(this, "powershell.exe",
-                       {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script,
-                        "-Source", archive, "-Target", staged},
-                       [this, archive, staged](int code, QByteArray, QByteArray err) {
-                           QFile::remove(archive);
-                           if (code != 0) {
-                               busy = false;
-                               downloading = false;
-                               fail("解压内核失败：" + QString::fromUtf8(err));
-                               return;
-                           }
-                           runProcess(this, staged, {"-v"},
-                                      [this, staged](int result, QByteArray out, QByteArray err2) {
-                                          busy = false;
-                                          downloading = false;
-                                          if (result != 0 || !out.toLower().contains("mihomo")) {
-                                              QFile::remove(staged);
-                                              fail("内核可执行文件验证失败：" + QString::fromUtf8(err2));
-                                              return;
-                                          }
-                                          const auto backup = corePath() + ".previous";
-                                          QFile::remove(backup);
-                                          if (QFile::exists(corePath()) &&
-                                              !QFile::rename(corePath(), backup)) {
-                                              fail("旧内核仍被使用，未替换");
-                                              return;
-                                          }
-                                          if (!QFile::rename(staged, corePath())) {
-                                              QFile::rename(backup, corePath());
-                                              fail("新内核保存失败，旧版已恢复");
-                                              return;
-                                          }
-                                          emit logged("Mihomo 内核已安装并验证");
-                                          emit changed();
-                                      });
-                       });
-        },
-        180000, true);
+            if (!writeBytes(script, extraction, &error))
+                return "无法准备内核解压：" + error;
+            return {};
+        }));
 }
 } // namespace hexagon

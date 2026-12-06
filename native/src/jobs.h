@@ -28,6 +28,7 @@ class Http : public QObject {
                  const QList<QNetworkReply::RawHeaderPair> &headers, BytesCallback callback,
                  int timeout = 10000);
     QNetworkAccessManager manager;
+    std::function<void(qint64 received, qint64 total)> progress;
 
   private:
     void getWithProxy(QUrl url, BytesCallback callback, int timeout, const QNetworkProxy &proxy);

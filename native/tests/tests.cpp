@@ -1,9 +1,27 @@
 #include "main_window.h"
+#include "desktop_pet.h"
 #include "layouts.h"
 #include <QNetworkProxy>
 #include <QTcpServer>
 #include <QtTest>
 using namespace hexagon;
+class FixtureCoreUpdates final : public ProxyService {
+  public:
+    using ProxyService::ProxyService;
+    QHash<QUrl, QByteArray> replies;
+    QList<QUrl> requests;
+  protected:
+    void fetchCoreUrl(QUrl url, BytesCallback callback, int) override {
+        requests.append(url);
+        QTimer::singleShot(0, this, [this, url, callback = std::move(callback)] {
+            if (replies.contains(url))
+                callback(replies.value(url), {});
+            else
+                callback({}, "Unexpected network request in offline test");
+        });
+    }
+};
+
 class NativeTests : public QObject {
     Q_OBJECT
   private slots:
@@ -14,6 +32,58 @@ class NativeTests : public QObject {
         QVERIFY(AccountsService::sameIdentity({{"account_id", "a"}, {"email", "A@b.com"}},
                                               {{"account_id", "a"}, {"email", "a@b.com"}}));
         QVERIFY(!AccountsService::sameIdentity({{"account_id", "a"}}, {{"account_id", "b"}}));
+    }
+    void coreSettingsOfferOfflineInstallAndConfirmRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Storage store(dir.path(), dir.filePath("old"));
+        store.importLegacy();
+        MainWindow window(store, true);
+        auto load = window.findChild<QPushButton *>("loadBundledCore");
+        auto update = window.findChild<QPushButton *>("downloadLatestCore");
+        QVERIFY(load && update);
+        QCOMPARE(load->text(), QString("加载内置内核"));
+        QVERIFY(load->isEnabled());
+        QVERIFY(update->isEnabled());
+
+        const QByteArray existing("existing core");
+        QVERIFY(writeBytes(window.proxy.corePath(), existing));
+        emit window.proxy.changed();
+        QCOMPARE(load->text(), QString("恢复内置内核"));
+        bool prompted = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                prompted = dialog->windowTitle() == "恢复内置内核";
+                dialog->reject();
+            }
+        });
+        load->click();
+        QVERIFY(prompted);
+        QCOMPARE(readBytes(window.proxy.corePath()), existing);
+        QVERIFY(!window.proxy.downloading);
+    }
+    void petRequestsFoodAndRespondsToClick() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Storage store(dir.path(), dir.filePath("legacy"));
+        store.settings["pet_last_fed"] = QDateTime::currentSecsSinceEpoch() - 3600;
+        store.settings["pet_voice"] = false;
+        DesktopPet pet(store, QGuiApplication::primaryScreen());
+        auto bubble = pet.findChild<QLabel *>("petSpeechBubble");
+        QVERIFY(bubble);
+        pet.show();
+        QTRY_VERIFY(bubble->isVisible() && bubble->text().contains("喂"));
+        QVERIFY(store.settings.value("pet_hunger_notice").toInteger() > 0);
+        auto available = pet.screen()->availableGeometry();
+        QVERIFY(available.contains(pet.frameGeometry()));
+        QVERIFY(available.contains(bubble->frameGeometry()));
+        QTest::mouseClick(&pet, Qt::LeftButton);
+        QVERIFY(bubble->text().contains("好吃"));
+        QCOMPARE(store.settings.value("pet_hunger_notice").toInteger(), qint64(0));
+        QTest::mouseClick(&pet, Qt::LeftButton);
+        QVERIFY(bubble->text().contains("玩球"));
+        pet.hide();
+        QVERIFY(!bubble->isVisible());
     }
     void windowsCoreAssets() {
         auto asset = [](QString name) {
@@ -109,6 +179,158 @@ class NativeTests : public QObject {
         QVERIFY(!cards.first()->isVisible());
         QVERIFY(previous->isEnabled());
     }
+    void bundledCoreCanInstallWithoutNetwork() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Storage store(dir.path(), dir.filePath("old"));
+        FixtureCoreUpdates service(store);
+        const auto manifest = readObject(resourcePath("third_party/mihomo/manifest.json"));
+        const QString version = manifest.value("version").toString();
+        QVERIFY2(!version.isEmpty(), "Offline bundle manifest is missing its pinned version");
+        QVERIFY(!QFile::exists(service.corePath()));
+        service.installBundledCore();
+        QTRY_VERIFY_WITH_TIMEOUT(!service.installingBundle, 30000);
+        QVERIFY2(service.lastError.isEmpty(), qPrintable(service.lastError));
+        QVERIFY(QFile::exists(service.corePath()));
+        QProcess core;
+        hiddenProcess(&core);
+        core.start(service.corePath(), {"-v"});
+        QVERIFY(core.waitForFinished(10000));
+        QCOMPARE(core.exitCode(), 0);
+        const auto output = QString::fromUtf8(core.readAllStandardOutput());
+        QVERIFY2(output.contains("mihomo", Qt::CaseInsensitive), qPrintable(output));
+        QVERIFY2(output.contains(version.startsWith('v') ? version.mid(1) : version), qPrintable(output));
+        QVERIFY(service.requests.isEmpty());
+        QVERIFY(!service.hasPendingCore());
+    }
+    void brokenBundlePreservesInstalledCore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Storage store(dir.filePath("data"), dir.filePath("old"));
+        ProxyService service(store);
+        const QByteArray installed("previously installed core");
+        QVERIFY(writeBytes(service.corePath(), installed));
+        const auto manifestPath = QStringLiteral("third_party/mihomo/manifest.json");
+        const auto manifest = readObject(resourcePath(manifestPath));
+        QVERIFY(!manifest.value("archive").toString().isEmpty());
+        const auto original = qgetenv("HEXAGON_RESOURCE_DIR");
+        qputenv("HEXAGON_RESOURCE_DIR", dir.path().toUtf8());
+        const auto restore = qScopeGuard([original] {
+            if (original.isNull())
+                qunsetenv("HEXAGON_RESOURCE_DIR");
+            else
+                qputenv("HEXAGON_RESOURCE_DIR", original);
+        });
+        QVERIFY(writeObject(resourcePath(manifestPath), manifest));
+        QVERIFY(writeBytes(resourcePath("third_party/mihomo/" + manifest.value("archive").toString()),
+                           "truncated offline archive"));
+        service.installBundledCore();
+        QTRY_VERIFY_WITH_TIMEOUT(!service.installingBundle, 10000);
+        QVERIFY2(service.lastError.isEmpty(), qPrintable(service.lastError));
+        QCOMPARE(readBytes(service.corePath()), installed);
+        QVERIFY(!service.hasPendingCore());
+        service.installBundledCore(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.installingBundle, 10000);
+        QVERIFY2(service.lastError.contains("SHA", Qt::CaseInsensitive), qPrintable(service.lastError));
+        QCOMPARE(readBytes(service.corePath()), installed);
+        QVERIFY(!service.hasPendingCore());
+    }
+    void onlineUpdatePreservesActiveCoreAndStagesNextLaunch() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Storage store(dir.path(), dir.filePath("old"));
+        FixtureCoreUpdates service(store);
+        const QByteArray original("already installed core");
+        QVERIFY(writeBytes(service.corePath(), original));
+        const auto manifest = readObject(resourcePath("third_party/mihomo/manifest.json"));
+        const auto archive = readBytes(resourcePath("third_party/mihomo/" + manifest.value("archive").toString()));
+        QVERIFY(!archive.isEmpty());
+        const auto name = manifest.value("archive").toString();
+        const QUrl latest("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest");
+        const QUrl assetUrl("https://github.com/MetaCubeX/mihomo/releases/download/" +
+                            manifest.value("version").toString() + "/" + name);
+        const QJsonObject asset{{"name", name},
+                                {"browser_download_url", assetUrl.toString()},
+                                {"digest", "sha256:" + manifest.value("sha256").toString()}};
+        service.replies[latest] = QJsonDocument(QJsonObject{{"assets", QJsonArray{asset}}}).toJson();
+        service.replies[assetUrl] = "partial archive";
+        service.connected = true;
+        service.downloadCore();
+        QTRY_VERIFY_WITH_TIMEOUT(!service.downloading, 30000);
+        QVERIFY(!service.lastError.isEmpty());
+        QVERIFY(service.connected);
+        QCOMPARE(readBytes(service.corePath()), original);
+        QVERIFY(!service.hasPendingCore());
+
+        service.requests.clear();
+        service.replies[assetUrl] = archive;
+        service.downloadCore();
+        QTRY_VERIFY_WITH_TIMEOUT(!service.downloading, 30000);
+        QCOMPARE(service.requests, QList<QUrl>({latest, assetUrl}));
+        QVERIFY2(service.lastError.isEmpty(), qPrintable(service.lastError));
+        QVERIFY(service.connected);
+        QCOMPARE(readBytes(service.corePath()), original);
+        QVERIFY(service.hasPendingCore());
+        if (qEnvironmentVariable("HEXAGON_LIVE_CORE") != "1")
+            return;
+
+        // A new client process must discover the staged update without re-downloading it.
+        service.stop();
+        QTcpServer mixed, controller;
+        QVERIFY(mixed.listen(QHostAddress::LocalHost));
+        QVERIFY(controller.listen(QHostAddress::LocalHost));
+        store.settings["mixed_port"] = mixed.serverPort();
+        store.settings["controller_port"] = controller.serverPort();
+        mixed.close();
+        controller.close();
+        FixtureCoreUpdates nextLaunch(store);
+        const auto stop = qScopeGuard([&] {
+            nextLaunch.stop();
+            if (nextLaunch.process.state() != QProcess::NotRunning)
+                nextLaunch.process.waitForFinished(3000);
+        });
+        nextLaunch.start();
+        QTRY_VERIFY_WITH_TIMEOUT(nextLaunch.connected || !nextLaunch.lastError.isEmpty(), 30000);
+        QVERIFY2(nextLaunch.connected, qPrintable(nextLaunch.lastError));
+        QVERIFY(!nextLaunch.hasPendingCore());
+        QVERIFY(nextLaunch.requests.isEmpty());
+        nextLaunch.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(nextLaunch.process.state(), QProcess::NotRunning, 5000);
+    }
+    void connectedCoreFetchUsesMixedPortEvenWithoutSystemProxy() {
+        if (qEnvironmentVariable("HEXAGON_LIVE_CORE") != "1")
+            QSKIP("Enable the loopback proxy integration test");
+        QTcpServer proxy;
+        QVERIFY(proxy.listen(QHostAddress::LocalHost));
+        QList<QByteArray> tunnels;
+        connect(&proxy, &QTcpServer::newConnection, &proxy, [&] {
+            auto socket = proxy.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n"))
+                    return;
+                tunnels.append(socket->readAll().split('\n').first().trimmed());
+                socket->write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
+        });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Storage store(dir.path(), dir.filePath("old"));
+        store.settings["mixed_port"] = proxy.serverPort();
+        ProxyService service(store);
+        QVERIFY(!service.systemEnabled);
+        service.connected = true;
+        QVERIFY(writeBytes(service.corePath(), "working core"));
+        service.downloadCore();
+        QTRY_VERIFY_WITH_TIMEOUT(!service.downloading, 10000);
+        QVERIFY2(!service.lastError.isEmpty(), "The simulated proxy rejected both official endpoints");
+        const auto requests = tunnels.join('\n').toLower();
+        QVERIFY2(requests.contains("connect api.github.com:443 "), requests.constData());
+        QVERIFY2(requests.contains("connect github.com:443 "), requests.constData());
+        QVERIFY(service.connected);
+        QCOMPARE(readBytes(service.corePath()), QByteArray("working core"));
+        QVERIFY(!service.hasPendingCore());
+    }
     void liveCoreDownload() {
         if (qEnvironmentVariable("HEXAGON_LIVE_DOWNLOAD") != "1")
             QSKIP("Enable real official download integration");
@@ -116,9 +338,10 @@ class NativeTests : public QObject {
         Storage s(dir.path(), dir.path() + "/old");
         s.importLegacy();
         ProxyService service(s);
+        connect(&service, &ProxyService::logged, &service, [](const QString &status) { qInfo().noquote() << status; });
         for (bool releasePage : {false, true}) {
             service.downloadCore(releasePage);
-            QTRY_VERIFY_WITH_TIMEOUT(!service.busy, 240000);
+            QTRY_VERIFY_WITH_TIMEOUT(!service.downloading, 240000);
             QVERIFY2(service.lastError.isEmpty(), qPrintable(service.lastError));
             QVERIFY(!service.downloading);
         }
@@ -802,9 +1025,15 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         QCOMPARE(delay->text(), QString("未测速"));
         QVERIFY(!refresh->isEnabled() && !test->isEnabled());
     }
+    void liveCore_data() {
+        QTest::addColumn<bool>("useLegacyCore");
+        QTest::newRow("offline-first-launch") << false;
+        QTest::newRow("existing-core-import") << true;
+    }
     void liveCore() {
         if (qEnvironmentVariable("HEXAGON_LIVE_CORE") != "1")
             QSKIP("Enable HEXAGON_LIVE_CORE for real Mihomo integration");
+        QFETCH(bool, useLegacyCore);
         QTemporaryDir dir;
         Storage s(dir.path(), dir.path() + "/old");
         const auto old = s.legacy;
@@ -830,8 +1059,13 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         s.settings["controller_port"] = controller.serverPort();
         mixed.close();
         controller.close();
-        s.settings["core_source"] = qEnvironmentVariable("HEXAGON_TEST_CORE");
-        ProxyService service(s);
+        if (useLegacyCore) {
+            const QString legacyCore = qEnvironmentVariable("HEXAGON_TEST_CORE");
+            if (!QFile::exists(legacyCore))
+                QSKIP("Set HEXAGON_TEST_CORE to exercise legacy executable import");
+            s.settings["core_source"] = legacyCore;
+        }
+        FixtureCoreUpdates service(s);
         const auto stopCore = qScopeGuard([&] {
             service.stop();
             if (service.process.state() != QProcess::NotRunning)
@@ -840,6 +1074,10 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         service.start();
         QTRY_VERIFY_WITH_TIMEOUT(service.connected || !service.lastError.isEmpty(), 30000);
         QVERIFY2(service.connected, qPrintable(service.lastError));
+        QVERIFY(service.requests.isEmpty());
+        if (useLegacyCore)
+            QCOMPARE(QCryptographicHash::hash(readBytes(service.corePath()), QCryptographicHash::Sha256),
+                     QCryptographicHash::hash(readBytes(s.settings["core_source"].toString()), QCryptographicHash::Sha256));
         bool done = false;
         QJsonObject version;
         service.request("/version", "GET", {}, [&](QJsonObject r) {

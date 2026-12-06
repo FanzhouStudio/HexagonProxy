@@ -1,0 +1,6 @@
+{
+  "version": "v1.19.34",
+  "archive": "mihomo-windows-amd64-compatible-v1.19.34.zip",
+  "sha256": "cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79",
+  "source": "https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.34.tar.gz"
+}

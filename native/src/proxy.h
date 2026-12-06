@@ -1,6 +1,7 @@
 #pragma once
 #include "jobs.h"
 #include <QTimer>
+#include <optional>
 #include <yaml-cpp/yaml.h>
 namespace hexagon {
 YAML::Node profileFromText(const QByteArray &text);
@@ -17,12 +18,16 @@ class ProxyService : public QObject {
     QProcess process;
     QTimer poll, failoverTimer;
     bool busy = false, connected = false, systemEnabled = false, tunEnabled = false, downloading = false;
+    bool installingBundle = false;
+    QString coreInstallStatus;
     QString mode = "rule", lastError;
     QJsonObject proxies, connections;
     void start(bool useSystemProxy = false);
     void stop();
     void shutdown();
     void downloadCore(bool releasePage = false);
+    void installBundledCore(bool restore = false);
+    bool hasPendingCore() const;
     void request(const QString &endpoint, const QByteArray &method, const QJsonObject &body, JsonCallback cb);
     void refresh();
     void refreshNodeList();
@@ -41,6 +46,7 @@ class ProxyService : public QObject {
     QString controlSecret() const;
   signals:
     void changed();
+    void coreDownloadProgress(QString message);
     void nodesChanged();
     void nodeListFinished(QString error);
     void errorOccurred(QString message);
@@ -48,7 +54,19 @@ class ProxyService : public QObject {
     void logged(QString message);
     void trafficChanged(QJsonObject state);
 
+  protected:
+    virtual void fetchCoreUrl(QUrl url, BytesCallback callback, int timeout);
   private:
+    void prepareInstalledCore(quint64 epoch);
+    void beginBundleInstall(bool replaceExisting, std::optional<quint64> startEpoch);
+    void prepareCoreArchive(QString name, QString digest, QByteArray bytes, QString localArchive,
+                            bool replaceExisting, std::optional<quint64> startEpoch);
+    void finishCoreOperation(QString status, QString error = {});
+    void setCoreStatus(const QString &status);
+    QString pendingCorePath() const;
+    Http coreDownloads;
+    int updateProxyPort = 0;
+    bool applyingPending = false;
     void launchPrepared();
     void fail(const QString &message);
     void installDownloadedCore(const QString &url, const QString &digest, const QString &name);

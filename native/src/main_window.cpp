@@ -1,5 +1,7 @@
 #include "main_window.h"
+#include "desktop_pet.h"
 #include "layouts.h"
+#include "packaged_startup.h"
 #include <QSvgRenderer>
 #include <QTcpServer>
 #include <windows.h>
@@ -166,26 +168,6 @@ class TitleBar : public QFrame {
             else
                 window()->showMaximized();
         }
-    }
-};
-class Pet : public QLabel {
-  public:
-    using QLabel::QLabel;
-    QPoint drag;
-
-  protected:
-    void mousePressEvent(QMouseEvent *e) override {
-        if (e->button() == Qt::LeftButton)
-            drag = e->globalPosition().toPoint() - frameGeometry().topLeft();
-    }
-    void mouseMoveEvent(QMouseEvent *e) override {
-        if (e->buttons() & Qt::LeftButton)
-            move(e->globalPosition().toPoint() - drag);
-    }
-    void contextMenuEvent(QContextMenuEvent *e) override {
-        QMenu menu;
-        menu.addAction("隐藏六角恐龙", this, &QWidget::hide);
-        menu.exec(e->globalPos());
     }
 };
 void TrafficPlot::paintEvent(QPaintEvent *) {
@@ -1608,15 +1590,25 @@ void MainWindow::buildSettings() {
     });
     card(core, "Mihomo 内核", &section);
     coreStatus = label("");
+    connect(&proxy, &ProxyService::coreDownloadProgress, coreStatus, &QLabel::setText);
     section->addWidget(coreStatus);
     ActionLayout *row;
     actionRow(section, &row);
-    button(row, "检查并下载最新内核", [this] { proxy.downloadCore(); }, true);
-    button(row, "重启内核", [this] {
-        if (proxy.downloading) {
-            showMessage("请等待内核下载完成");
+    bundledCoreButton = button(row, "加载内置内核", [this] {
+        const bool replace = QFile::exists(proxy.corePath());
+        if (replace && !confirm("恢复内置内核", "将用随软件提供的 Mihomo 替换当前内核。是否继续？"))
             return;
-        }
+        proxy.installBundledCore(replace);
+    });
+    bundledCoreButton->setObjectName("loadBundledCore");
+    const QString bundledVersion =
+        readObject(resourcePath("third_party/mihomo/manifest.json")).value("version").toString();
+    if (!bundledVersion.isEmpty())
+        bundledCoreButton->setToolTip("随软件提供的 Mihomo " + bundledVersion + "，加载时无需联网。");
+    updateCoreButton = button(row, "检查并下载最新内核", [this] { proxy.downloadCore(); }, true);
+    updateCoreButton->setObjectName("downloadLatestCore");
+    updateCoreButton->setToolTip("连接中可通过当前代理下载，下次启动内核时应用更新。");
+    restartCoreButton = button(row, "重启内核", [this] {
         const bool useSystemProxy = proxy.systemEnabled;
         if (proxy.process.state() == QProcess::NotRunning) {
             if (!proxy.busy)
@@ -1761,27 +1753,29 @@ void MainWindow::buildSettings() {
             pet->setVisible(on);
     });
     startupCheck = new QCheckBox("登录 Windows 后启动到托盘");
-    startupCheck->setChecked(store.settings.value("autostart").toBool());
     section->addWidget(startupCheck);
-    connect(startupCheck, &QCheckBox::toggled, this, [this](bool on) {
-        QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                      QSettings::NativeFormat);
-        if (on)
-            reg.setValue(
-                "HexagonProxy",
-                '"' +
-                    store.settings.value("launcher_path").toString(QCoreApplication::applicationFilePath()) +
-                    "\" --tray-start");
-        else
-            reg.remove("HexagonProxy");
-        reg.sync();
-        if (reg.status() != QSettings::NoError) {
-            showMessage("无法保存开机启动设置");
-            return;
-        }
-        store.settings["autostart"] = on;
-        saveSettings();
-    });
+    if (hasPackageIdentity()) {
+        bindPackagedStartup(startupCheck, [this](const QString &text) { showMessage(text); });
+    } else {
+        startupCheck->setChecked(store.settings.value("autostart").toBool());
+        connect(startupCheck, &QCheckBox::toggled, this, [this](bool on) {
+            QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                          QSettings::NativeFormat);
+            if (on)
+                reg.setValue("HexagonProxy", '"' + store.settings.value("launcher_path").toString(
+                                                     QCoreApplication::applicationFilePath()) +
+                                                 "\" --tray-start");
+            else
+                reg.remove("HexagonProxy");
+            reg.sync();
+            if (reg.status() != QSettings::NoError) {
+                showMessage("无法保存开机启动设置");
+                return;
+            }
+            store.settings["autostart"] = on;
+            saveSettings();
+        });
+    }
     actionRow(section, &row);
     button(row, "打开数据目录", [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(store.root)); });
     button(row, "关于", [this] {
@@ -1825,30 +1819,53 @@ void MainWindow::refreshProxy() {
         refreshNodes();
     }
     refreshNodeButton->setEnabled(proxy.connected && !manualNodeRefresh);
-    connectButton->setEnabled(!proxy.downloading);
-    connectButton->setChecked(proxy.connected || (proxy.busy && !proxy.downloading));
+    const bool coreOperation = proxy.downloading || proxy.installingBundle;
+    connectButton->setEnabled(proxy.connected || !coreOperation);
+    connectButton->setChecked(proxy.connected || (proxy.busy && !coreOperation));
     connectButton->setIcon(switchMark(plot->accent, connectButton->isChecked()));
     for (auto mode : modeButtons->buttons()) {
         mode->setChecked(mode->property("proxyMode").toString() == proxy.mode);
         mode->setEnabled(proxy.connected);
     }
-    dashboardStatus->setText(proxy.connected ? "代理内核已连接" : proxy.busy ? "正在启动…" : "代理未连接");
+    dashboardStatus->setText(proxy.connected ? "代理内核已连接"
+                             : proxy.installingBundle ? "正在加载内置内核…"
+                             : proxy.downloading ? "正在更新内核…"
+                             : proxy.busy ? "正在启动…" : "代理未连接");
     if (!proxy.connected) {
         batchTest->setEnabled(false);
     }
-    connectButton->setText(proxy.busy ? "取消连接" : proxy.connected ? "断开连接" : "一键连接");
+    connectButton->setText(proxy.connected ? "断开连接" : coreOperation ? "正在准备内核"
+                           : proxy.busy ? "取消连接" : "一键连接");
     statusPill->setText(proxy.connected ? (proxy.systemEnabled || proxy.tunEnabled ? "● 已连接" : "● 仅内核")
-                        : proxy.downloading ? "● 下载中…"
+                        : proxy.installingBundle ? "● 加载内核…"
+                        : proxy.downloading ? "● 更新内核…"
                         : proxy.busy        ? "● 连接中…"
                                             : "● 未连接");
     if (systemCheck) {
         QSignalBlocker block(systemCheck);
         systemCheck->setChecked(proxy.systemEnabled);
     }
-    if (coreStatus)
-        coreStatus->setText(proxy.downloading                 ? "正在查询、下载并验证 Mihomo，请稍候…"
-                            : QFile::exists(proxy.corePath()) ? "Mihomo 内核已安装"
-                                                              : "尚未安装，请下载最新内核。");
+    if (coreStatus) {
+        const bool installed = QFile::exists(proxy.corePath());
+        const bool stopped = proxy.process.state() == QProcess::NotRunning;
+        const bool pending = proxy.hasPendingCore();
+        const bool ready = !coreOperation && !proxy.busy;
+        bundledCoreButton->setText(installed ? "恢复内置内核" : "加载内置内核");
+        bundledCoreButton->setEnabled(ready && stopped && !pending);
+        updateCoreButton->setEnabled(ready && (stopped || proxy.connected));
+        restartCoreButton->setEnabled(ready && (stopped || proxy.connected));
+        restartCoreButton->setText(pending && proxy.connected ? "重启并应用更新" : "重启内核");
+        if (coreOperation && !proxy.coreInstallStatus.isEmpty())
+            coreStatus->setText(proxy.coreInstallStatus);
+        else if (pending)
+            coreStatus->setText("新版内核已就绪，将在下次启动内核时应用。");
+        else if (!proxy.coreInstallStatus.isEmpty())
+            coreStatus->setText(proxy.coreInstallStatus);
+        else if (installed)
+            coreStatus->setText("Mihomo 内核已安装，可在线更新至官方最新版。");
+        else
+            coreStatus->setText("首次连接将自动加载内置 Mihomo，也可以现在离线安装。");
+    }
     if (quitting)
         QTimer::singleShot(0, this, [this] { close(); });
 }
@@ -2020,15 +2037,15 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
         });
 }
 void MainWindow::createPet() {
-    auto p = new Pet(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
-    p->setAttribute(Qt::WA_TranslucentBackground);
-    p->setPixmap(QIcon(":/brand/ui/axolotl_mark.svg").pixmap(96, 96));
-    p->setFixedSize(96, 96);
-    p->move(screen()->availableGeometry().bottomRight() - QPoint(130, 150));
+    auto p = new DesktopPet(store, screen());
     pet = p;
+    connect(p, &DesktopPet::settingsChanged, this, &MainWindow::saveSettings);
+    connect(p, &DesktopPet::hideRequested, this, [this] { petCheck->setChecked(false); });
     if (!testMode && store.settings.value("show_pet").toBool())
         p->show();
-    connect(this, &QObject::destroyed, p, &QObject::deleteLater);
+}
+MainWindow::~MainWindow() {
+    delete pet;
 }
 void MainWindow::requestClose(bool exit) {
     if (exit) {

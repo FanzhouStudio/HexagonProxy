@@ -8,7 +8,7 @@ HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节�
 
 ## 使用
 
-唯一交付包为 `HexagonProxy.exe`，另附 `SHA256SUMS.txt`。启动器展开客户端、Qt 动态库和离线资源后运行，不需要安装 Qt SDK。Mihomo 仍按需下载：**设置 → 检查并下载最新内核**。已有旧版内核会复用到新目录。
+Windows x64 便携版为 `HexagonProxy.exe`，另附 `SHA256SUMS.txt`。便携版启动器展开客户端、Qt 动态库和离线资源后运行。Microsoft Store 版使用 MSIX 安装，两种包均附有官方 Mihomo 兼容版压缩包。已有内核会继续使用。新用户导入配置后点击「一键连接」，客户端会自动校验并安装内置内核，首次安装无需访问 GitHub。也可从 **设置 → 内核与启动 → 加载内置内核** 手动安装。
 
 1. 在订阅页导入 Mihomo YAML、订阅 URL 或分享链接。
 2. 停止代理时选择活动配置，连接后在节点页选择线路、测速、标记备用节点。
@@ -20,7 +20,7 @@ HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节�
 
 主要页面采用分页：总览分为连接与流量、运行记录；设置分为界面、内核、连接、窗口；Antigravity 分为账号、模型额度、网络连接。列表提供上一页/下一页，窗口按屏幕工作区尺寸启动，避免遮挡任务栏。
 
-内核下载同时支持官方 Windows ZIP / GZIP，GitHub API 查询失败时转到官方发布页，继续校验 SHA256；系统代理请求失败时尝试直连。
+要升级，在 **设置 → 内核与启动** 点击「检查并下载最新内核」。已连接时通过当前代理下载，校验成功后在下次启动内核时生效，也可点击「重启并应用更新」。未连接时直接安装经过校验的更新。若需回退，可在断开连接后点击「恢复内置内核」并确认。导入在线订阅和连接远端节点仍需要相应的网络访问。
 
 ## 数据兼容
 
@@ -34,9 +34,11 @@ HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节�
 
 提供暖灰、浅色渐变和深色渐变主题，六角恐龙始终使用固定粉色。字号滑条范围 100%～200%，首次默认 150%。窗口无系统标题栏，支持顶部拖动、双击最大化、边缘缩放和托盘驻留。鼠标悬浮只重绘按钮，不重建页面。
 
+在窗口设置中勾选「显示六角恐龙桌面宠物」，小六角会沿当前显示器的工作区边缘爬行，也会自己玩球、打盹。把它拖到另一块屏幕后松手，它会贴到那块屏幕最近的边。单击可陪玩、叫醒或给饿了的小六角喂食。右键菜单可以主动喂食、哄睡或关闭语音。说话时会显示文字气泡，有可用的 Windows 中文语音时也会朗读。
+
 ## 从源码构建
 
-需要 Windows 10/11 x64、Visual Studio C++ 构建工具（含 Windows SDK、CMake、Ninja）、Node.js 24 和 PowerShell 7。Qt 6.10.2 和 yaml-cpp 0.8.0 由脚本下载校验。
+需要 Windows 10/11 x64、Visual Studio C++ 构建工具（含 Windows SDK、CMake、Ninja）、Node.js 24 和 PowerShell 7。构建脚本准备 Qt、yaml-cpp 和固定版本的官方 Mihomo 兼容版。内核压缩包首次下载后会按 SHA-256 校验，后续构建复用本地缓存；也可先运行 `./tools/prepare_bundled_core.ps1` 单独准备内核。
 
 ```powershell
 node tools/setup_native_toolchain.mjs
@@ -45,13 +47,21 @@ node tools/setup_native_toolchain.mjs
 
 开发运行时设置 `HEXAGON_RESOURCE_DIR` 为仓库绝对路径，然后运行 `build/native/HexagonProxy.exe`。可以通过 `HEXAGON_DATA_DIR` 和 `HEXAGON_LEGACY_DIR` 指定隔离测试目录。
 
-构建唯一便携包：
+构建便携包：
 
 ```powershell
 ./tools/build_windows_release.ps1
 ```
 
 输出 `dist/HexagonProxy.exe` 和 `dist/SHA256SUMS.txt`。旧包若正在运行，构建脚本将它保留为 build 内的 `.running` 文件后放入新包，不结束用户进程。历史 Godot 构建脚本保留为 `tools/build_legacy_godot.ps1`。
+
+Microsoft Store 版复用上一步部署的原生客户端和资源。在 PowerShell 7 中运行：
+
+```powershell
+./tools/package_store.ps1
+```
+
+将生成的 x64 `.msix` 上传到合作伙伴中心 **HexagonProxy → 开始提交 → 程序包**。发布者为「泛舟工作室」，包系列名称为 `2CD9E933.HexagonProxy_z52p93xgsndjp`。商店在认证通过后签名并分发。[微软程序包上传说明](https://learn.microsoft.com/zh-cn/windows/apps/publish/publish-your-app/msix/upload-app-packages)
 
 ## 验证
 

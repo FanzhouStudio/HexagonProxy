@@ -19,6 +19,14 @@ $resources=Join-Path $payload 'resources'
 New-Item -ItemType Directory -Force (Join-Path $resources 'scripts'),(Join-Path $resources 'third_party/antigravity-proxy'),(Join-Path $resources 'third_party/meta-rules-dat') | Out-Null
 Get-ChildItem (Join-Path $root 'scripts') -Filter '*.ps1' -File | Copy-Item -Destination (Join-Path $resources 'scripts')
 foreach($folder in @('antigravity-proxy','meta-rules-dat')){Get-ChildItem (Join-Path $root ('third_party/'+$folder)) -File | Where-Object Extension -NE '.tmp' | Copy-Item -Destination (Join-Path $resources ('third_party/'+$folder))}
+$coreDir=Join-Path $root 'third_party/mihomo'
+$manifestPath=Join-Path $coreDir 'manifest.json'
+$coreManifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$coreArchive=Join-Path $coreDir $coreManifest.archive
+$coreResources=New-Item -ItemType Directory -Force (Join-Path $resources 'third_party/mihomo')
+Copy-Item -LiteralPath $manifestPath,$coreArchive -Destination $coreResources.FullName
+if((Get-FileHash -LiteralPath (Join-Path $coreResources.FullName $coreManifest.archive) -Algorithm SHA256).Hash -ne $coreManifest.sha256){throw 'Packaged Mihomo archive failed SHA-256 verification'}
+Copy-Item -LiteralPath (Join-Path $root 'third_party/Mihomo-LICENSE.txt') -Destination (Join-Path $resources 'third_party')
 foreach($file in @('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md','SOURCE.md')){Copy-Item -LiteralPath (Join-Path $root $file) -Destination $resources}
 Copy-Item -LiteralPath (Join-Path $root 'build/native-toolchain/yaml-cpp/LICENSE') -Destination (Join-Path $resources 'YAML-CPP-LICENSE.txt')
 if(Test-Path -LiteralPath (Join-Path $root 'third_party/qt')){Copy-Item -LiteralPath (Join-Path $root 'third_party/qt') -Destination (Join-Path $resources 'third_party') -Recurse}

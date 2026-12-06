@@ -9,6 +9,7 @@ feature_profiles/
 script_templates/
 text_editor_themes/
 third_party/linux_runtime/runtime.zip
+third_party/mihomo/*.zip
 
 *.log
 *.tmp

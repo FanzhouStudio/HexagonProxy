@@ -126,14 +126,26 @@ void Http::request(QUrl url, const QByteArray &method, const QByteArray &body,
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     for (const auto &h : headers)
         req.setRawHeader(h.first, h.second);
-    auto r = manager.sendCustomRequest(req, method, body);
-    connect(r, &QNetworkReply::finished, this, [r, cb = std::move(cb)] {
-        const auto data = r->isOpen() ? r->readAll() : QByteArray();
+    const bool binaryDownload = progress && method == "GET";
+    if (binaryDownload)
+        req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    auto r = binaryDownload ? manager.get(req) : manager.sendCustomRequest(req, method, body);
+    auto chunks = binaryDownload ? std::make_shared<QByteArray>() : nullptr;
+    if (binaryDownload) {
+        connect(r, &QIODevice::readyRead, r, [r, chunks] { chunks->append(r->readAll()); });
+        connect(r, &QNetworkReply::downloadProgress, this, progress);
+    }
+    connect(r, &QNetworkReply::finished, this, [r, chunks, cb = std::move(cb)] {
+        auto data = r->isOpen() ? r->readAll() : QByteArray();
+        if (chunks) {
+            chunks->append(data);
+            data = std::move(*chunks);
+        }
         const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         QString error;
         if (r->error() != QNetworkReply::NoError || status >= 400)
             error = QString("%1：%2（HTTP %3）").arg(r->url().host(), r->errorString()).arg(status);
-        cb(data, error);
+        cb(std::move(data), error);
         r->deleteLater();
     });
 }
