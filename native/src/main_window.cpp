@@ -1780,7 +1780,7 @@ void MainWindow::buildSettings() {
     button(row, "打开数据目录", [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(store.root)); });
     button(row, "关于", [this] {
         QMessageBox::information(this, "HexagonProxy",
-                                 "HexagonProxy 0.6.0 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
+                                 "HexagonProxy 0.7.0 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
     });
     appearance->addStretch();
     core->addStretch();

@@ -122,7 +122,7 @@ void Http::request(QUrl url, const QByteArray &method, const QByteArray &body,
                    const QList<QNetworkReply::RawHeaderPair> &headers, BytesCallback cb, int timeout) {
     QNetworkRequest req(url);
     req.setTransferTimeout(timeout);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "HexagonProxy/0.6.0");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "HexagonProxy/0.7.0");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     for (const auto &h : headers)
         req.setRawHeader(h.first, h.second);

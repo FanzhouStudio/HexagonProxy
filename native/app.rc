@@ -1,8 +1,8 @@
 #include <windows.h>
 IDI_ICON1 ICON "../assets/app_icon.ico"
 1 VERSIONINFO
-FILEVERSION 0,6,0,0
-PRODUCTVERSION 0,6,0,0
+FILEVERSION 0,7,0,0
+PRODUCTVERSION 0,7,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "HexagonProxy"
    VALUE "ProductName", "HexagonProxy"
-   VALUE "FileVersion", "0.6.0.0"
-   VALUE "ProductVersion", "0.6.0.0"
+   VALUE "FileVersion", "0.7.0.0"
+   VALUE "ProductVersion", "0.7.0.0"
    VALUE "CompanyName", "FanzhouStudio"
   END
  END
