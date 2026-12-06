@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setApplicationName("HexagonProxy");
     app.setOrganizationName("FanzhouStudio");
-    app.setApplicationVersion("0.7.0");
+    app.setApplicationVersion("0.7.1");
     app.setQuitOnLastWindowClosed(false);
     try {
         Storage storage(qEnvironmentVariable("HEXAGON_DATA_DIR"), qEnvironmentVariable("HEXAGON_LEGACY_DIR"));

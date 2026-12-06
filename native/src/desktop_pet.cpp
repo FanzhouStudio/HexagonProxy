@@ -2,7 +2,6 @@
 #include "pet_art.h"
 #include "storage.h"
 #include <QtWidgets>
-#include <cmath>
 
 namespace hexagon {
 DesktopPet::DesktopPet(Storage &storage, QScreen *initialScreen)
@@ -12,7 +11,7 @@ DesktopPet::DesktopPet(Storage &storage, QScreen *initialScreen)
     setObjectName("desktopPet");
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating);
-    setFixedSize(96, 96);
+    setFixedSize(petWindowSize, petWindowSize);
     setCursor(Qt::OpenHandCursor);
     setAccessibleName("六角恐龙桌宠");
     setToolTip("单击互动，拖动换边，右键可喂食或陪玩");
@@ -45,7 +44,6 @@ void DesktopPet::attachToEdge(QScreen *target, QPoint position) {
         return;
     workArea = monitor->availableGeometry();
     track.emplace(workArea, size(), position);
-    edgeAngle = track->rotation();
     move(track->position());
 }
 
@@ -84,12 +82,8 @@ void DesktopPet::step() {
     }
     const auto pose = behavior.pose();
     if (pose == PetPose::Crawl && track) {
-        track->advance(elapsed * 23.0);
+        track->advance(elapsed * petTravelSpeed);
         move(track->position());
-    }
-    if (track) {
-        const double turn = std::remainder(track->rotation() - edgeAngle, 360.0);
-        edgeAngle = std::remainder(edgeAngle + qBound(-360.0 * elapsed, turn, 360.0 * elapsed), 360.0);
     }
     animationTime += elapsed;
     const int interval = pose == PetPose::Sleep ? 160 : 50;
@@ -102,8 +96,8 @@ void DesktopPet::step() {
 
 void DesktopPet::paintEvent(QPaintEvent *) {
     QPainter painter(this);
-    paintPet(painter, rect(), dragging ? PetPose::Drag : behavior.pose(), animationTime, true,
-             dragging ? 0 : qRound(edgeAngle), voice.isSpeaking());
+    const auto edge = !dragging && track ? track->edge() : PetEdge::Bottom;
+    paintPet(painter, rect(), dragging ? PetPose::Drag : behavior.pose(), animationTime, edge, voice.isSpeaking());
 }
 
 void DesktopPet::positionBubble() {

@@ -1,4 +1,5 @@
 #include "pet_behavior.h"
+#include <QPainter>
 #include <QtTest>
 
 using namespace hexagon;
@@ -6,22 +7,58 @@ using namespace hexagon;
 class PetBehaviorTests : public QObject {
     Q_OBJECT
   private slots:
+    void faceKeepsItsOrientationAndShape() {
+        // Test the visible face. A perimeter test alone still passes with the old upside-down sprite.
+        for (auto edge : {PetEdge::Bottom, PetEdge::Right, PetEdge::Top, PetEdge::Left}) {
+            double restingAspect = 0;
+            for (auto pose : {PetPose::Idle, PetPose::Crawl, PetPose::Sleep, PetPose::Play,
+                              PetPose::Hungry, PetPose::Eat}) {
+                QImage frame(200, 200, QImage::Format_ARGB32_Premultiplied);
+                frame.fill(Qt::transparent);
+                QPainter p(&frame);
+                paintPet(p, frame.rect(), pose, 0.4, edge, false);
+                p.end();
+                QRect eyes, cheeks, face;
+                for (int y = 0; y < frame.height(); ++y) {
+                    for (int x = 0; x < frame.width(); ++x) {
+                        const auto pixel = frame.pixel(x, y);
+                        if (pixel == qRgb(255, 225, 236))
+                            face |= QRect(x, y, 1, 1);
+                        if (pixel == qRgb(80, 56, 73))
+                            eyes |= QRect(x, y, 1, 1);
+                        if (pixel == qRgb(240, 162, 189))
+                            cheeks |= QRect(x, y, 1, 1);
+                    }
+                }
+                // Food can cover the mouth. The cheeks remain visible in every pose.
+                const QByteArray context = "edge=" + QByteArray::number(int(edge)) +
+                                           " pose=" + QByteArray::number(int(pose));
+                QVERIFY2(!face.isEmpty() && !eyes.isEmpty() && !cheeks.isEmpty(), context.constData());
+                QVERIFY2(eyes.center().y() < cheeks.center().y(), context.constData());
+                const double aspect = double(face.width()) / face.height();
+                if (pose == PetPose::Idle)
+                    restingAspect = aspect;
+                QVERIFY2(qAbs(aspect / restingAspect - 1.) < 0.12, context.constData());
+            }
+        }
+    }
+
     void followsAllFourEdges() {
         const QRect work(-200, -30, 180, 120);
         const QSize pet(20, 20);
         const QPoint start(-200, 70);
         PetTrack track(work, pet, start);
         QCOMPARE(track.position(), start);
-        QCOMPARE(track.rotation(), 0);
+        QCOMPARE(track.edge(), PetEdge::Bottom);
         track.advance(160);
         QCOMPARE(track.position(), QPoint(-40, 70));
-        QCOMPARE(track.rotation(), -90);
+        QCOMPARE(track.edge(), PetEdge::Right);
         track.advance(100);
         QCOMPARE(track.position(), QPoint(-40, -30));
-        QCOMPARE(track.rotation(), 180);
+        QCOMPARE(track.edge(), PetEdge::Top);
         track.advance(160);
         QCOMPARE(track.position(), QPoint(-200, -30));
-        QCOMPARE(track.rotation(), 90);
+        QCOMPARE(track.edge(), PetEdge::Left);
         track.advance(100);
         QCOMPARE(track.position(), start);
         track.advance(520 * 10 + 0.25);

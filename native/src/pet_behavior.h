@@ -39,7 +39,7 @@ class PetTrack {
     PetTrack(const QRect &workArea, QSize petSize, QPoint topLeft);
     void advance(double pixels);
     QPoint position() const;
-    int rotation() const;
+    PetEdge edge() const;
 
   private:
     QPoint origin;

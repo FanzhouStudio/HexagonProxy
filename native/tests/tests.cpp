@@ -5,6 +5,38 @@
 #include <QTcpServer>
 #include <QtTest>
 using namespace hexagon;
+
+namespace {
+struct PageView {
+    int row;
+    const char *filter = nullptr;
+};
+
+QList<PageView> pageViews(const QListWidget &navigation) {
+    QList<PageView> views;
+    for (int row = 0; row < navigation.count(); ++row) {
+        if (navigation.item(row)->text() == "工具") {
+            views.append(PageView{row, "codexFilter"});
+            views.append(PageView{row, "antigravityFilter"});
+        } else {
+            views.append(PageView{row});
+        }
+    }
+    return views;
+}
+
+bool selectPageView(MainWindow &window, PageView view) {
+    window.findChild<QListWidget *>("navigation")->setCurrentRow(view.row);
+    if (!view.filter)
+        return true;
+    auto button = window.findChild<QPushButton *>(view.filter);
+    if (!button || !button->isVisible() || !button->isEnabled())
+        return false;
+    QTest::mouseClick(button, Qt::LeftButton);
+    return button->isChecked();
+}
+} // namespace
+
 class FixtureCoreUpdates final : public ProxyService {
   public:
     using ProxyService::ProxyService;
@@ -657,7 +689,7 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         s.importLegacy();
         MainWindow w(s, true);
         w.show();
-        w.findChild<QListWidget *>("navigation")->setCurrentRow(6);
+        QVERIFY(selectPageView(w, {5, "antigravityFilter"}));
         auto notification = w.findChild<QLabel *>("notification");
         QVERIFY(notification);
         auto pages = w.findChild<QStackedWidget *>("pages");
@@ -699,8 +731,8 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         auto pages = w.findChild<QStackedWidget *>("pages");
         auto window = w.windowHandle();
         const QPoint outsideButtons(80, 5);
-        for (int i = 0; i < navigation->count(); ++i) {
-            navigation->setCurrentRow(i);
+        for (auto view : pageViews(*navigation)) {
+            QVERIFY(selectPageView(w, view));
             QCoreApplication::processEvents();
             for (auto button : pages->currentWidget()->findChildren<QPushButton *>()) {
                 if (!button->isVisible() || !button->isEnabled())
@@ -742,7 +774,7 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         MainWindow w(s, true);
         w.resize(1525, 805);
         w.show();
-        w.findChild<QListWidget *>("navigation")->setCurrentRow(6);
+        QVERIFY(selectPageView(w, {5, "antigravityFilter"}));
         auto pager = w.findChild<QWidget *>("antigravityCards");
         QVERIFY(pager);
         const auto buttons = pager->findChildren<QPushButton *>();
@@ -819,7 +851,10 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         QCOMPARE(w.findChild<QComboBox *>("themeChoice")->currentData().toString(), QString("midnight"));
         QTRY_VERIFY(w.findChild<QPlainTextEdit *>("dashboardLog")->isVisibleTo(&w));
         QVERIFY(w.findChild<QWidget *>("trafficPlot")->isVisibleTo(&w));
-        for (int index : {0, 1, 2, 4, 5, 6, 7}) {
+        QCOMPARE(navigation->count(), 7);
+        QCOMPARE(navigation->item(5)->text(), QString("工具"));
+        QCOMPARE(navigation->item(6)->text(), QString("设置"));
+        for (int index : {0, 1, 2, 4, 5, 6}) {
             navigation->setCurrentRow(index);
             QTest::qWait(90);
             if (index == 1) {
@@ -853,14 +888,43 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
                 QVERIFY(buttonOnPage("保存命令"));
                 QVERIFY(buttonOnPage("运行 / 发送"));
             } else if (index == 5) {
+                auto codex = buttonOnPage("Codex");
+                auto antigravity = buttonOnPage("Antigravity");
+                auto bar = w.findChild<QFrame *>("toolFilterBar");
+                auto tools = w.findChild<QStackedWidget *>("toolPages");
+                QVERIFY(codex && antigravity && bar && tools);
+                QCOMPARE(tools->count(), 2);
+                QVERIFY(codex->isChecked() && !antigravity->isChecked());
+                const QPoint codexOrigin = codex->mapTo(&w, QPoint());
+                const QPoint antigravityOrigin = antigravity->mapTo(&w, QPoint());
+                QCOMPARE(codexOrigin.y(), antigravityOrigin.y());
+                QCOMPARE(bar->mapTo(&w, QPoint()).x(), tools->mapTo(&w, QPoint()).x());
+                QVERIFY(antigravityOrigin.x() >= codexOrigin.x() + codex->width());
+                QVERIFY(tools->mapTo(&w, QPoint()).y() >= codexOrigin.y() + codex->height());
                 QVERIFY(buttonOnPage("授权添加账号"));
                 QVERIFY(buttonOnPage("查额度"));
                 QVERIFY(buttonOnPage("切换"));
-            } else if (index == 6) {
+                QVERIFY(!buttonOnPage("选择程序"));
+                w.grab().save(resourcePath("build/tools-codex.png"));
+                auto name = tools->currentWidget()->findChild<QLineEdit *>();
+                QVERIFY(name);
+                name->setText("备用号");
+                QTest::mouseClick(antigravity, Qt::LeftButton);
+                QVERIFY(!codex->isChecked() && antigravity->isChecked());
+                QVERIFY(!buttonOnPage("授权添加账号"));
+                QTRY_VERIFY(buttonOnPage("选择程序"));
+                QTRY_VERIFY(buttonOnPage("切换"));
+                QTRY_VERIFY(buttonOnPage("查看额度"));
+                w.grab().save(resourcePath("build/tools-antigravity.png"));
+                navigation->setCurrentRow(0);
+                navigation->setCurrentRow(index);
+                QVERIFY(antigravity->isChecked());
                 QVERIFY(buttonOnPage("选择程序"));
-                QVERIFY(buttonOnPage("切换"));
-                QVERIFY(buttonOnPage("查看额度"));
-            } else if (index == 7) {
+                QTest::mouseClick(codex, Qt::LeftButton);
+                QVERIFY(codex->isChecked() && !antigravity->isChecked());
+                QVERIFY(name->isVisible());
+                QCOMPARE(name->text(), QString("备用号"));
+            } else if (index == 6) {
                 QVERIFY(buttonOnPage("应用窗口"));
                 QVERIFY(buttonOnPage("检查并下载最新内核"));
                 QVERIFY(buttonOnPage("保存端口"));
@@ -885,8 +949,8 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
                 w.resize(size);
                 QTest::qWait(30);
                 QCOMPARE(w.size(), size);
-                for (int page = 0; page < nav->count(); ++page) {
-                    nav->setCurrentRow(page);
+                for (auto view : pageViews(*nav)) {
+                    QVERIFY(selectPageView(w, view));
                     QTest::qWait(10);
                     auto current = pages->currentWidget();
                     auto verify = [&] {
@@ -899,7 +963,7 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
                                                         .arg(scale)
                                                         .arg(size.width())
                                                         .arg(size.height())
-                                                        .arg(page)
+                                                        .arg(view.filter ? QString(view.filter) : QString::number(view.row))
                                                         .arg(button->text())
                                                         .arg(r.x())
                                                         .arg(r.y())
@@ -926,7 +990,8 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
                     verify();
                     QVERIFY(current->findChildren<QScrollArea *>().empty());
                     if (size == QSize(1536, 816) && scale == 150)
-                        w.grab().save(resourcePath(QString("build/repaired-page-%1.png").arg(page)));
+                        w.grab().save(resourcePath(QString("build/repaired-page-%1.png")
+                                                       .arg(view.filter ? QString(view.filter) : QString::number(view.row))));
                 }
                 QVERIFY2(nav->visualItemRect(nav->item(nav->count() - 1)).bottom() <= nav->viewport()->height(),
                          "navigation must not scroll to reach Settings");

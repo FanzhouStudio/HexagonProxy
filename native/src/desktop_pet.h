@@ -38,7 +38,6 @@ class DesktopPet : public QWidget {
     QRect workArea;
     std::optional<PetTrack> track;
     double animationTime = 0;
-    double edgeAngle = 0;
     QPoint pressedAt, dragOffset;
     bool pressed = false, dragging = false, menuOpen = false;
     void attachToEdge(QScreen *target, QPoint position);

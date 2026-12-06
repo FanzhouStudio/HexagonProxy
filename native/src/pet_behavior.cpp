@@ -102,26 +102,27 @@ void PetTrack::advance(double pixels) {
         distance += perimeter;
 }
 
-int PetTrack::rotation() const {
+PetEdge PetTrack::edge() const {
     if (distance < width || (!width && !height))
-        return 0;
+        return PetEdge::Bottom;
     if (distance < width + height)
-        return -90;
+        return PetEdge::Right;
     if (distance < 2 * width + height)
-        return 180;
-    return 90;
+        return PetEdge::Top;
+    return PetEdge::Left;
 }
 
 QPoint PetTrack::position() const {
-    switch (rotation()) {
-    case 0:
+    switch (edge()) {
+    case PetEdge::Bottom:
         return origin + QPoint(qRound(distance), height);
-    case -90:
+    case PetEdge::Right:
         return origin + QPoint(width, qRound(width + height - distance));
-    case 180:
+    case PetEdge::Top:
         return origin + QPoint(qRound(2 * width + height - distance), 0);
-    default:
+    case PetEdge::Left:
         return origin + QPoint(0, qRound(distance - (2 * width + height)));
     }
+    Q_UNREACHABLE();
 }
 } // namespace hexagon

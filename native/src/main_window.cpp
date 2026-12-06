@@ -7,6 +7,9 @@
 #include <windows.h>
 #include <windowsx.h>
 namespace hexagon {
+constexpr int toolsPageIndex = 5;
+constexpr int settingsPageIndex = 6;
+
 static QColor color(QString v) {
     if (v.size() == 9)
         v = "#" + v.right(2) + v.mid(1, 6);
@@ -47,10 +50,11 @@ static QIcon railIcon(int kind, QColor color) {
         p.drawLine(6, 9, 9, 12);
         p.drawLine(9, 12, 6, 15);
         p.drawLine(12, 15, 17, 15);
-    } else if (kind == 6) {
-        p.drawLine(5, 19, 19, 5);
-        p.drawLine(9, 5, 19, 5);
-        p.drawLine(19, 5, 19, 15);
+    } else if (kind == toolsPageIndex) {
+        p.drawRoundedRect(QRectF(3, 8, 18, 13), 2, 2);
+        p.drawRoundedRect(QRectF(8, 4, 8, 4), 1.5, 1.5);
+        p.drawLine(3, 13, 21, 13);
+        p.drawLine(12, 12, 12, 15);
     } else {
         p.drawEllipse(QPointF(12, 12), 6, 6);
         p.drawEllipse(QPointF(12, 12), 2, 2);
@@ -222,20 +226,19 @@ MainWindow::MainWindow(Storage &s, bool testing)
     auto railLayout = new QVBoxLayout(rail);
     railLayout->setContentsMargins(8, 20, 8, 16);
     root->addWidget(rail);
-    for (const auto &entry : QList<QPair<QString, int>>{{"⌂", 0}, {"◇", 1}, {">_", 4}, {"↗", 6}}) {
-        auto b = new FeedbackButton(entry.first);
+    for (int target : {0, 1, 4, toolsPageIndex}) {
+        auto b = new FeedbackButton;
         b->setFixedSize(36, 40);
         b->setObjectName("railButton");
-        b->setText("");
-        b->setProperty("railTarget", entry.second);
+        b->setProperty("railTarget", target);
         b->setIconSize(QSize(22, 22));
-        connect(b, &QPushButton::clicked, this, [this, entry] { navigation->setCurrentRow(entry.second); });
+        connect(b, &QPushButton::clicked, this, [this, target] { navigation->setCurrentRow(target); });
         railLayout->addWidget(b);
     }
     railLayout->addStretch();
-    auto settingsShortcut = button(railLayout, "", [this] { navigation->setCurrentRow(7); });
+    auto settingsShortcut = button(railLayout, "", [this] { navigation->setCurrentRow(settingsPageIndex); });
     settingsShortcut->setObjectName("railButton");
-    settingsShortcut->setProperty("railTarget", 7);
+    settingsShortcut->setProperty("railTarget", settingsPageIndex);
     settingsShortcut->setIconSize(QSize(22, 22));
     auto side = new QFrame;
     side->setObjectName("sidebar");
@@ -258,8 +261,7 @@ MainWindow::MainWindow(Storage &s, bool testing)
     navigation = new QListWidget;
     navigation->setObjectName("navigation");
     navigation->setFrameShape(QFrame::NoFrame);
-    navigation->addItems(
-        {"总览", "节点", "订阅", "分流", "终端", "Codex 账号", "Antigravity", "设置"});
+    navigation->addItems({"总览", "节点", "订阅", "分流", "终端", "工具", "设置"});
     sideLayout->addWidget(navigation, 1);
     auto powered = label("Mihomo powered");
     powered->setFont(QFont("Microsoft YaHei UI", 10));
@@ -322,8 +324,7 @@ MainWindow::MainWindow(Storage &s, bool testing)
     buildSubscriptions();
     buildRouting();
     buildTerminal();
-    buildCodex();
-    buildAntigravity();
+    buildTools();
     buildSettings();
     connect(navigation, &QListWidget::currentRowChanged, this, &MainWindow::showPage);
     connect(&proxy, &ProxyService::changed, this, &MainWindow::refreshProxy);
@@ -406,15 +407,13 @@ MainWindow::MainWindow(Storage &s, bool testing)
         });
     }
 }
-QWidget *MainWindow::page(const QString &heading, const QString &description, QVBoxLayout **layout) {
+static QVBoxLayout *addPage(QStackedWidget *stack) {
     auto w = new QWidget;
-    *layout = new QVBoxLayout(w);
-    (*layout)->setContentsMargins(0, 0, 0, 0);
-    (*layout)->setSpacing(12);
-    Q_UNUSED(heading);
-    Q_UNUSED(description);
-    pages->addWidget(w);
-    return w;
+    auto layout = new QVBoxLayout(w);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(12);
+    stack->addWidget(w);
+    return layout;
 }
 QWidget *MainWindow::card(QVBoxLayout *parent, const QString &heading, QVBoxLayout **layout) {
     auto frame = new QFrame;
@@ -486,8 +485,7 @@ void MainWindow::showPage(int i) {
     if (i < 0 || i >= pages->count())
         return;
     pages->setCurrentIndex(i);
-    const QStringList names = {"网络总览",     "节点路线",   "订阅管理",    "应用分流", "内置终端",
-                               "Codex 账号", "Antigravity", "偏好设置"};
+    const QStringList names = {"网络总览", "节点路线", "订阅管理", "应用分流", "内置终端", "工具", "偏好设置"};
     title->setText(names[i]);
     if (i == 1) {
         refreshNodes();
@@ -496,11 +494,12 @@ void MainWindow::showPage(int i) {
     inspectAntigravityIfVisible();
 }
 void MainWindow::inspectAntigravityIfVisible() {
-    if (testMode || pages->currentIndex() != 6 || accounts.busy || antigravityInspected || !accounts.error.isEmpty())
+    if (testMode || !antigravityPage->isVisibleTo(pages) || accounts.busy || antigravityInspected ||
+        !accounts.error.isEmpty())
         return;
     antigravityInspected = true;
     QTimer::singleShot(0, this, [this] {
-        if (pages->currentIndex() == 6 && !accounts.busy)
+        if (antigravityPage->isVisibleTo(pages) && !accounts.busy)
             accounts.antigravityProxyAction("inspect");
         else
             antigravityInspected = false;
@@ -508,8 +507,7 @@ void MainWindow::inspectAntigravityIfVisible() {
 }
 
 void MainWindow::buildDashboard() {
-    QVBoxLayout *layout;
-    page({}, {}, &layout);
+    auto layout = addPage(pages);
     auto panels = new AdaptivePanels(830, 2);
     panels->setObjectName("dashboardPanels");
     layout->addWidget(panels, 1);
@@ -598,8 +596,8 @@ void MainWindow::buildDashboard() {
 }
 
 void MainWindow::buildNodes() {
-    QVBoxLayout *layout, *controls;
-    page({}, {}, &layout);
+    auto layout = addPage(pages);
+    QVBoxLayout *controls;
     card(layout, "选择守护路线", &controls);
     ActionLayout *row;
     actionRow(controls, &row);
@@ -795,8 +793,7 @@ void MainWindow::refreshNodes() {
 }
 
 void MainWindow::buildSubscriptions() {
-    QVBoxLayout *layout;
-    page({}, {}, &layout);
+    auto layout = addPage(pages);
     auto panels = new AdaptivePanels(850, 1, 620);
     layout->addWidget(panels, 1);
     auto import = panels->addPanel("导入");
@@ -885,8 +882,7 @@ void MainWindow::refreshSubscriptions() {
     subscriptionCards->setCards(std::move(cards), "还没有导入订阅");
 }
 void MainWindow::buildRouting() {
-    QVBoxLayout *layout;
-    page("应用分流", "为 Windows 应用选择代理或直连，修改后下次连接生效。", &layout);
+    auto layout = addPage(pages);
     ActionLayout *row;
     actionRow(layout, &row);
     button(
@@ -961,8 +957,7 @@ void MainWindow::refreshRouting() {
     updateRows(routingTree, rows);
 }
 void MainWindow::buildTerminal() {
-    QVBoxLayout *layout;
-    page("终端", "命令在独立进程运行，输出按批次显示，不阻塞窗口交互。", &layout);
+    auto layout = addPage(pages);
     QVBoxLayout *options, *console, *input;
     card(layout, "", &options);
     ActionLayout *row;
@@ -1131,9 +1126,38 @@ void MainWindow::refreshPresets() {
         presetChoice->addItem(p.value("name").toString(), p.value("id"));
     }
 }
-void MainWindow::buildCodex() {
-    QVBoxLayout *layout, *section;
-    page({}, {}, &layout);
+void MainWindow::buildTools() {
+    auto layout = addPage(pages);
+    auto bar = new QFrame;
+    bar->setObjectName("toolFilterBar");
+    auto row = new QHBoxLayout(bar);
+    row->setContentsMargins(3, 3, 3, 3);
+    row->setSpacing(2);
+    layout->addWidget(bar, 0, Qt::AlignLeft);
+
+    auto stack = new QStackedWidget;
+    stack->setObjectName("toolPages");
+    layout->addWidget(stack, 1);
+    auto filters = new QButtonGroup(bar);
+    auto addTool = [&](const QString &name, const QString &objectName) {
+        auto content = addPage(stack);
+        auto panel = content->parentWidget();
+        auto filter = button(row, name, [stack, panel] { stack->setCurrentWidget(panel); });
+        filter->setObjectName(objectName);
+        filter->setCheckable(true);
+        filters->addButton(filter);
+        filter->setChecked(stack->currentWidget() == panel);
+        return content;
+    };
+    buildCodex(addTool("Codex", "codexFilter"));
+    auto antiLayout = addTool("Antigravity", "antigravityFilter");
+    antigravityPage = antiLayout->parentWidget();
+    buildAntigravity(antiLayout);
+    connect(stack, &QStackedWidget::currentChanged, this, &MainWindow::inspectAntigravityIfVisible);
+}
+
+void MainWindow::buildCodex(QVBoxLayout *layout) {
+    QVBoxLayout *section;
     card(layout, "Codex 桌面账号", &section);
     codexStatus = label("");
     section->addWidget(codexStatus);
@@ -1160,9 +1184,7 @@ void MainWindow::buildCodex() {
     codexCards->setObjectName("codexCards");
     section->addWidget(codexCards, 1);
 }
-void MainWindow::buildAntigravity() {
-    QVBoxLayout *layout;
-    page("账号与连接", "共享项目和对话，分别管理 Antigravity 登录和模型额度。", &layout);
+void MainWindow::buildAntigravity(QVBoxLayout *layout) {
     QVBoxLayout *section;
     auto panels = new AdaptivePanels(920, 2);
     layout->addWidget(panels, 1);
@@ -1545,8 +1567,7 @@ void MainWindow::addTcpSettings(QLayout *row) {
 }
 
 void MainWindow::buildSettings() {
-    QVBoxLayout *layout;
-    page("偏好设置", "界面、连接和 Windows 集成。", &layout);
+    auto layout = addPage(pages);
     QVBoxLayout *section;
     auto panels = new AdaptivePanels(900, 2, 590);
     panels->setObjectName("settingsPanels");
@@ -1780,7 +1801,7 @@ void MainWindow::buildSettings() {
     button(row, "打开数据目录", [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(store.root)); });
     button(row, "关于", [this] {
         QMessageBox::information(this, "HexagonProxy",
-                                 "HexagonProxy 0.7.0 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
+                                 "HexagonProxy 0.7.1 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
     });
     appearance->addStretch();
     core->addStretch();
@@ -1976,6 +1997,14 @@ void MainWindow::applyTheme() {
         QPushButton[primary="true"]:enabled:hover { background:%15; color:%11; }
         QPushButton[primary="true"]:enabled:pressed { background:%16; }
         QPushButton:disabled, QPushButton[primary="true"]:disabled { color:%12; background:%6; border-color:%5; }
+        QFrame#toolFilterBar { background:%6; border:1px solid %5; border-radius:8px; }
+        QFrame#toolFilterBar QPushButton { background:transparent; color:%1; border:1px solid transparent; border-radius:5px; padding:4px 13px; }
+        QFrame#toolFilterBar QPushButton:hover { background:%13; }
+        QFrame#toolFilterBar QPushButton:pressed { background:%14; }
+        QFrame#toolFilterBar QPushButton:checked { background:%7; color:%11; }
+        QFrame#toolFilterBar QPushButton:checked:hover { background:%15; }
+        QFrame#toolFilterBar QPushButton:checked:pressed { background:%16; }
+        QFrame#toolFilterBar QPushButton:focus { border-color:%1; }
         QListWidget#navigation { background:transparent; border:0; outline:0; }
         QListWidget#navigation::item { padding:7px 8px; margin:1px 0; border-radius:6px; }
         QListWidget#navigation::item:selected { background:%10; color:%1; } QListWidget#navigation::item:hover { background:%9; color:%1; }

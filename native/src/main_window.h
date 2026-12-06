@@ -40,6 +40,7 @@ class MainWindow : public QMainWindow {
     QWidget *shell = nullptr, *pet = nullptr;
     QListWidget *navigation = nullptr;
     QStackedWidget *pages = nullptr;
+    QWidget *antigravityPage = nullptr;
     QLabel *title = nullptr, *statusPill = nullptr, *notification = nullptr;
     QStackedWidget *titleContent = nullptr;
     QTimer notificationTimer;
@@ -104,7 +105,6 @@ class MainWindow : public QMainWindow {
     QJsonObject nodeViewKey;
     bool antigravityInspected = false;
     QString selectedQuota;
-    QWidget *page(const QString &heading, const QString &description, QVBoxLayout **layout);
     QWidget *card(QVBoxLayout *parent, const QString &heading, QVBoxLayout **layout);
     QPushButton *button(QLayout *layout, const QString &text, std::function<void()> callback,
                         bool primary = false);
@@ -113,8 +113,9 @@ class MainWindow : public QMainWindow {
     void buildSubscriptions();
     void buildRouting();
     void buildTerminal();
-    void buildCodex();
-    void buildAntigravity();
+    void buildTools();
+    void buildCodex(QVBoxLayout *layout);
+    void buildAntigravity(QVBoxLayout *layout);
     void buildSettings();
     void addTcpSettings(QLayout *row);
     void releasePort(int port);
