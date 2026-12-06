@@ -330,6 +330,8 @@ MainWindow::MainWindow(Storage &s, bool testing)
     connect(&proxy, &ProxyService::changed, this, &MainWindow::refreshProxy);
     connect(&proxy, &ProxyService::nodesChanged, this, &MainWindow::refreshNodes);
     connect(&proxy, &ProxyService::subscriptionsChanged, this, &MainWindow::refreshSubscriptions);
+    connect(&proxy, &ProxyService::subscriptionStatusChanged, this, &MainWindow::updateSubscriptionCard);
+    connect(&proxy, &ProxyService::subscriptionApplied, this, [this](const QString &message) { showMessage(message, true); });
     connect(&proxy, &ProxyService::logged, this, &MainWindow::appendLog);
     connect(&proxy, &ProxyService::errorOccurred, this, [this](QString text) { showMessage(text); });
     connect(&proxy, &ProxyService::trafficChanged, this, &MainWindow::updateTraffic);
@@ -846,6 +848,7 @@ void MainWindow::buildSubscriptions() {
 }
 void MainWindow::refreshSubscriptions() {
     const auto index = proxy.subscriptions();
+    subscriptionCardViews.clear();
     QList<QWidget *> cards;
     QString activeName;
     for (const auto &value : index.value("subscriptions").toArray()) {
@@ -865,21 +868,86 @@ void MainWindow::refreshSubscriptions() {
         layout->addWidget(label(name));
         const auto kind = type == "http" ? "HTTP 订阅" : type == "v2" ? "V2 分享链接" : "本地配置";
         layout->addWidget(label(QString(kind) + (active ? " · 当前使用" : "")));
+        const bool remote = !entry.value("url").toString().isEmpty();
+        auto status = label("");
+        status->setObjectName("subscriptionStatus");
+        auto reason = label("");
+        reason->setObjectName("subscriptionFailure");
+        auto schedule = label("");
+        schedule->setObjectName("subscriptionSchedule");
+        layout->addWidget(status);
+        layout->addWidget(reason);
+        layout->addWidget(schedule);
         ActionLayout *row;
         actionRow(layout, &row);
         button(row, active ? "使用中" : "切换", [this, id] {
             proxy.activateSubscription(id);
         })->setEnabled(!active);
-        if (!entry.value("url").toString().isEmpty() || type == "http")
+        if (remote) {
             button(row, "刷新订阅", [this, id] { proxy.refreshSubscription(id); });
+            const int minutes = entry.value("update_interval_minutes").toInt();
+            button(row, minutes > 0 ? QString("自动更新 · %1 分钟").arg(minutes) : "自动更新 · 关闭",
+                   [this, id, minutes] {
+                bool accepted = false;
+                const int interval = QInputDialog::getInt(this, "订阅自动更新",
+                    "每隔多少分钟刷新这个订阅？输入 0 可关闭。", minutes, 0, 10080, 1, &accepted);
+                if (accepted)
+                    proxy.setSubscriptionUpdateInterval(id, interval);
+            });
+        }
         button(row, "删除", [this, id] {
             if (confirm("删除订阅", "删除此订阅入口？"))
                 proxy.removeSubscription(id);
         })->setEnabled(!active);
+        auto details = button(row, "查看原因", [this, id] {
+            const auto feedback = proxy.subscriptionStatus(id);
+            QMessageBox dialog(QMessageBox::Information, "订阅操作结果", {}, QMessageBox::Ok, this);
+            dialog.setTextFormat(Qt::PlainText);
+            dialog.setText(feedback.summary);
+            dialog.setDetailedText(feedback.detail);
+            dialog.exec();
+        });
+        subscriptionCardViews.insert(id, {status, reason, schedule, details, entry});
+        updateSubscriptionCard(id);
         cards.append(frame);
     }
     activeSubscription->setText(activeName.isEmpty() ? "内置直连配置" : activeName);
     subscriptionCards->setCards(std::move(cards), "还没有导入订阅");
+}
+
+void MainWindow::updateSubscriptionCard(const QString &id) {
+    auto view = subscriptionCardViews.constFind(id);
+    if (view == subscriptionCardViews.cend())
+        return;
+    const auto feedback = proxy.subscriptionStatus(id);
+    view->status->setText(feedback.summary);
+    if (view->status->property("failed").toBool() != feedback.failed) {
+        view->status->setProperty("failed", feedback.failed);
+        view->status->style()->unpolish(view->status);
+        view->status->style()->polish(view->status);
+    }
+    view->status->setVisible(!feedback.summary.isEmpty());
+    const auto detail = feedback.detail.trimmed();
+    auto reason = detail.section('\n', 0, 0).trimmed();
+    if (reason.size() > 140)
+        reason = reason.left(137) + "…";
+    view->reason->setText(reason);
+    view->reason->setVisible(!reason.isEmpty());
+    view->details->setVisible(!detail.isEmpty() && detail != reason);
+    if (!view->item.value("url").toString().isEmpty()) {
+        const auto timeText = [](qint64 seconds) {
+            return QDateTime::fromSecsSinceEpoch(seconds).toLocalTime().toString("yyyy-MM-dd HH:mm");
+        };
+        const auto last = view->item.value("last_success_at").toInteger();
+        auto times = QString("上次更新成功 · %1").arg(last > 0 ? timeText(last) : QString("暂无记录"));
+        if (view->item.value("update_interval_minutes").toInt() > 0) {
+            const auto next = proxy.subscriptionNextUpdate(view->item);
+            times += "\n下次计划更新 · " + (next > 0 ? timeText(next) : QString("等待执行"));
+        }
+        view->schedule->setText(times);
+    }
+    view->schedule->setVisible(!view->schedule->text().isEmpty());
+    subscriptionCards->invalidateCardSize(view->status->parentWidget());
 }
 void MainWindow::buildRouting() {
     auto layout = addPage(pages);
@@ -1630,6 +1698,8 @@ void MainWindow::buildSettings() {
     updateCoreButton->setObjectName("downloadLatestCore");
     updateCoreButton->setToolTip("连接中可通过当前代理下载，下次启动内核时应用更新。");
     restartCoreButton = button(row, "重启内核", [this] {
+        if (proxy.subscriptionBusy())
+            return;
         const bool useSystemProxy = proxy.systemEnabled;
         if (proxy.process.state() == QProcess::NotRunning) {
             if (!proxy.busy)
@@ -1664,7 +1734,7 @@ void MainWindow::buildSettings() {
         }
     });
     connect(tunCheck, &QCheckBox::toggled, this, [this](bool on) {
-        if (proxy.busy) {
+        if (proxy.busy || proxy.subscriptionBusy()) {
             QSignalBlocker b(tunCheck);
             tunCheck->setChecked(proxy.tunEnabled);
             return;
@@ -1801,7 +1871,7 @@ void MainWindow::buildSettings() {
     button(row, "打开数据目录", [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(store.root)); });
     button(row, "关于", [this] {
         QMessageBox::information(this, "HexagonProxy",
-                                 "HexagonProxy 0.7.1 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
+                                 "HexagonProxy 0.7.2 · C++ / Qt Widgets\n六角恐龙，守护每一次连接");
     });
     appearance->addStretch();
     core->addStretch();
@@ -1841,7 +1911,7 @@ void MainWindow::refreshProxy() {
     }
     refreshNodeButton->setEnabled(proxy.connected && !manualNodeRefresh);
     const bool coreOperation = proxy.downloading || proxy.installingBundle;
-    connectButton->setEnabled(proxy.connected || !coreOperation);
+    connectButton->setEnabled(proxy.connected || (!coreOperation && !proxy.subscriptionBusy()));
     connectButton->setChecked(proxy.connected || (proxy.busy && !coreOperation));
     connectButton->setIcon(switchMark(plot->accent, connectButton->isChecked()));
     for (auto mode : modeButtons->buttons()) {
@@ -1874,7 +1944,7 @@ void MainWindow::refreshProxy() {
         bundledCoreButton->setText(installed ? "恢复内置内核" : "加载内置内核");
         bundledCoreButton->setEnabled(ready && stopped && !pending);
         updateCoreButton->setEnabled(ready && (stopped || proxy.connected));
-        restartCoreButton->setEnabled(ready && (stopped || proxy.connected));
+        restartCoreButton->setEnabled(ready && !proxy.subscriptionBusy() && (stopped || proxy.connected));
         restartCoreButton->setText(pending && proxy.connected ? "重启并应用更新" : "重启内核");
         if (coreOperation && !proxy.coreInstallStatus.isEmpty())
             coreStatus->setText(proxy.coreInstallStatus);
@@ -1986,6 +2056,8 @@ void MainWindow::applyTheme() {
         QLabel#brandName { font-weight:500; } QLabel#statusPill { color:%7; border:1px solid %5; padding:8px 12px; border-radius:7px; }
         QLabel#notification { background:%6; color:%8; padding:3px 8px; border-radius:6px; }
         QLabel#notification[success="true"] { color:%7; } QLabel#errorText { color:%8; }
+        QLabel#subscriptionStatus { color:%7; }
+        QLabel#subscriptionStatus[failed="true"] { color:%8; }
         QPushButton { background:%9; border:1px solid %5; border-radius:6px; padding:7px 12px; }
         QFrame[selectedCard="true"] { background:%10; border:1px solid %7; } QLabel#statValue { color:%7; }
         QPushButton:checked { background:%10; color:%7; border-color:%7; }

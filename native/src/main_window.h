@@ -100,6 +100,12 @@ class MainWindow : public QMainWindow {
     QList<QJsonObject> themeCatalog;
     QJsonObject codexViewKey, antiViewKey;
     QHash<QString, QLabel *> usageStatus;
+    struct SubscriptionCard {
+        QLabel *status, *reason, *schedule;
+        QPushButton *details;
+        QJsonObject item;
+    };
+    QHash<QString, SubscriptionCard> subscriptionCardViews;
     QString codexCurrentName;
     bool nodesConnected = false;
     QJsonObject nodeViewKey;
@@ -122,6 +128,7 @@ class MainWindow : public QMainWindow {
     void refreshProxy();
     void refreshNodes();
     void refreshSubscriptions();
+    void updateSubscriptionCard(const QString &id);
     void refreshRouting();
     void refreshAccounts();
     void inspectAntigravityIfVisible();

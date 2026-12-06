@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(HexagonProxy VERSION 0.7.1 LANGUAGES CXX RC)
+project(HexagonProxy VERSION 0.7.2 LANGUAGES CXX RC)
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   # Detect the installed compiler's localized /showIncludes prefix, even when
   # an older CMake cache was configured with another VSLANG.

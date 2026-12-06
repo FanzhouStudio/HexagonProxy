@@ -1,5 +1,6 @@
 #include "proxy.h"
 #include <QtConcurrent>
+#include <QDateTime>
 #include <utility>
 #include <QtNetwork>
 #include <windows.h>
@@ -173,7 +174,7 @@ YAML::Node profileFromText(const QByteArray &input) {
     return profile;
 }
 QByteArray makeRuntimeProfile(const QByteArray &source, int mixed, int controller, const QString &secret,
-                              bool tun, const QJsonObject &routing) {
+                              bool tun, const QJsonObject &routing, const QString &mode) {
     if (mixed < 1024 || mixed > 65535 || controller < 1024 || controller > 65535 || mixed == controller)
         throw std::runtime_error("代理端口和控制端口必须不同，范围为 1024～65535");
     auto p = source.isEmpty() ? baseProfile() : profileFromText(source);
@@ -182,6 +183,8 @@ QByteArray makeRuntimeProfile(const QByteArray &source, int mixed, int controlle
     p["secret"] = s(secret);
     p["allow-lan"] = false;
     p["find-process-mode"] = "always";
+    if (!mode.isEmpty())
+        p["mode"] = s(mode);
     p["tun"]["enable"] = tun;
     if (tun) {
         p["tun"]["stack"] = "mixed";
@@ -230,6 +233,27 @@ QByteArray makeRuntimeProfile(const QByteArray &source, int mixed, int controlle
     out << p;
     return QByteArray(out.c_str());
 }
+
+using PreparedProfile = QPair<QByteArray, QString>;
+
+static PreparedProfile prepareRuntimeProfile(const QString &rules, const QByteArray &source,
+                                             const QJsonObject &routing, int mixed, int controller,
+                                             const QString &secret, bool tun, const QString &mode = {}) {
+    try {
+        for (const auto &name : {"geosite-cn.mrs", "geoip-cn.mrs"}) {
+            const auto target = QDir(rules).filePath(name);
+            if (!QFile::exists(target)) {
+                QString error;
+                const auto data = readBytes(resourcePath("third_party/meta-rules-dat/" + QString(name)));
+                if (data.isEmpty() || !writeBytes(target, data, &error))
+                    return {{}, "本地路由资源缺失：" + QString(name) + " " + error};
+            }
+        }
+        return {makeRuntimeProfile(source, mixed, controller, secret, tun, routing, mode), {}};
+    } catch (const std::exception &e) {
+        return {{}, QString::fromUtf8(e.what())};
+    }
+}
 ProxyService::ProxyService(Storage &storage, QObject *parent)
     : QObject(parent), store(storage), api(this), downloads(this), process(this), poll(this),
       failoverTimer(this) {
@@ -264,6 +288,8 @@ ProxyService::ProxyService(Storage &storage, QObject *parent)
     failoverTimer.setInterval(
         qBound(5, failover.value("settings").toObject().value("probe_interval_sec").toInt(10), 300) * 1000);
     connect(&failoverTimer, &QTimer::timeout, this, &ProxyService::checkFailover);
+    connect(&subscriptionTimer, &QTimer::timeout, this, &ProxyService::updateDueSubscription);
+    subscriptionTimer.start(5000);
     if (!store.settings.contains("controller_secret")) {
         store.settings["controller_secret"] = randomId();
         store.saveSettings();
@@ -288,13 +314,16 @@ QString ProxyService::controlSecret() const {
     return store.settings.value("controller_secret").toString();
 }
 void ProxyService::fail(const QString &m) {
+    if (subscriptionRecovery && subscriptionRecovery->starting && !connected && !busy)
+        completeSubscriptionRecovery(m);
     lastError = m;
     emit errorOccurred(m);
     emit logged(m);
     emit changed();
 }
 void ProxyService::start(bool useSystemProxy) {
-    if (busy || downloading || installingBundle || applyingPending || process.state() != QProcess::NotRunning)
+    if (busy || updatingSubscription || downloading || installingBundle || applyingPending ||
+        process.state() != QProcess::NotRunning)
         return;
     QTcpServer a, b;
     if (!a.listen(QHostAddress::LocalHost, store.mixedPort()) ||
@@ -384,9 +413,8 @@ void ProxyService::prepareInstalledCore(quint64 epoch) {
         launchPrepared();
 }
 void ProxyService::launchPrepared() {
-    using Prepared = QPair<QByteArray, QString>;
-    auto watcher = new QFutureWatcher<Prepared>(this);
-    connect(watcher, &QFutureWatcher<Prepared>::finished, this, [this, watcher, epoch = generation] {
+    auto watcher = new QFutureWatcher<PreparedProfile>(this);
+    connect(watcher, &QFutureWatcher<PreparedProfile>::finished, this, [this, watcher, epoch = generation] {
         const auto [yaml, failure] = watcher->result();
         watcher->deleteLater();
         if (epoch != generation)
@@ -409,6 +437,12 @@ void ProxyService::launchPrepared() {
                        coreOutput.clear();
                        wantRunning = true;
                        healthFailures = 0;
+                       try {
+                           const auto configured = YAML::Load(readBytes(store.runtime("native.yaml")).constData());
+                           mode = QString::fromStdString(configured["mode"].as<std::string>("rule"));
+                       } catch (const YAML::Exception &) {
+                           mode = "rule";
+                       }
                        process.start(corePath(), {"-d", store.runtime(), "-f", store.runtime("native.yaml")});
                        poll.start();
                        QTimer::singleShot(400, this, &ProxyService::refresh);
@@ -416,24 +450,13 @@ void ProxyService::launchPrepared() {
     });
     watcher->setFuture(QtConcurrent::run([rules = store.runtime("rules"), source = store.file("profiles/active.yaml"),
                                           routing = store.file("application_routing.json"), mixed = store.mixedPort(),
-                                          controller = store.controllerPort(), secret = controlSecret(), tun = tunEnabled]() -> Prepared {
-        try {
-            for (const auto &name : {"geosite-cn.mrs", "geoip-cn.mrs"}) {
-                const auto target = QDir(rules).filePath(name);
-                if (!QFile::exists(target)) {
-                    QString error;
-                    const auto data = readBytes(resourcePath("third_party/meta-rules-dat/" + QString(name)));
-                    if (data.isEmpty() || !writeBytes(target, data, &error))
-                        return {{}, "本地路由资源缺失：" + QString(name) + " " + error};
-                }
-            }
-            return {makeRuntimeProfile(readBytes(source), mixed, controller, secret, tun, readObject(routing)), {}};
-        } catch (const std::exception &e) {
-            return {{}, QString::fromUtf8(e.what())};
-        }
+                                          controller = store.controllerPort(), secret = controlSecret(), tun = tunEnabled] {
+        return prepareRuntimeProfile(rules, readBytes(source), readObject(routing), mixed, controller, secret, tun);
     }));
 }
 void ProxyService::stop() {
+    if (subscriptionRecovery)
+        completeSubscriptionRecovery("重新连接已取消。");
     enableSystemProxyOnConnect = false;
     ++generation;
     const auto epoch = generation;
@@ -455,6 +478,7 @@ void ProxyService::stop() {
     emit changed();
 }
 void ProxyService::shutdown() {
+    subscriptionTimer.stop();
     stop();
 }
 void ProxyService::request(const QString &endpoint, const QByteArray &method, const QJsonObject &body,
@@ -508,6 +532,8 @@ void ProxyService::refresh() {
                     fail("内核已启动，Windows 系统代理未接通：" + error);
             }
             emit logged("Mihomo 控制接口已连接");
+            if (subscriptionRecovery)
+                completeSubscriptionRecovery();
             emit changed();
         }
         if (!nodesLoaded)
@@ -530,8 +556,8 @@ void ProxyService::refreshNodeList() {
     if (!connected || nodeRequestPending)
         return;
     nodeRequestPending = true;
-    request("/proxies", "GET", {}, [this, epoch = generation](QJsonObject p) {
-        if (epoch != generation)
+    request("/proxies", "GET", {}, [this, epoch = generation, revision = nodeListRevision](QJsonObject p) {
+        if (epoch != generation || revision != nodeListRevision)
             return;
         nodeRequestPending = false;
         if (!connected)
@@ -550,7 +576,7 @@ void ProxyService::refreshNodeList() {
     });
 }
 void ProxyService::setMode(const QString &value) {
-    if (!QStringList{"rule", "global", "direct"}.contains(value))
+    if (updatingSubscription || !QStringList{"rule", "global", "direct"}.contains(value))
         return;
     request("/configs", "PATCH", {{"mode", value}}, [this, value](QJsonObject r) {
         if (r.value("ok").toBool()) {
@@ -561,6 +587,8 @@ void ProxyService::setMode(const QString &value) {
     });
 }
 void ProxyService::selectNode(const QString &group, const QString &node) {
+    if (updatingSubscription)
+        return;
     request("/proxies/" + QString::fromLatin1(QUrl::toPercentEncoding(group)), "PUT", {{"name", node}},
             [this, group, node](QJsonObject r) {
                 if (!r.value("ok").toBool()) {
@@ -604,7 +632,8 @@ void ProxyService::toggleBackup(const QString &group, const QString &node) {
 }
 void ProxyService::checkFailover() {
     auto state = readObject(store.file("node_failover.json"));
-    if (!connected || probePending || !state.value("enabled").toBool(true) || mode == "direct")
+    if (!connected || updatingSubscription || probePending || !state.value("enabled").toBool(true) ||
+        mode == "direct")
         return;
     if (lastSwitch.isValid() &&
         lastSwitch.elapsed() < state.value("settings").toObject().value("cooldown_sec").toInt(30) * 1000)
@@ -730,7 +759,15 @@ QJsonObject ProxyService::subscriptions() const {
     return readObject(store.file("profiles/library/index.json"));
 }
 void ProxyService::importSubscription(const QString &name, const QString &source) {
+    if (subscriptionBusy()) {
+        fail("请等待当前订阅操作完成后再导入。");
+        return;
+    }
     auto save = [this, name, source](QByteArray text, QString error) {
+        if (subscriptionBusy()) {
+            fail("请等待当前订阅操作完成后再导入。");
+            return;
+        }
         if (!error.isEmpty()) {
             fail(error);
             return;
@@ -755,7 +792,12 @@ void ProxyService::importSubscription(const QString &name, const QString &source
             if (!writeObject(store.file("profiles/library/index.json"), index, &e))
                 throw std::runtime_error(e.toStdString());
             emit subscriptionsChanged();
-            activateSubscription(id);
+            if (!busy && process.state() == QProcess::NotRunning)
+                activateSubscription(id);
+            else {
+                emit logged("已导入订阅，可手动切换。");
+                emit subscriptionApplied("已导入订阅，可手动切换。");
+            }
         } catch (const std::exception &e) {
             fail(QString::fromUtf8(e.what()));
         }
@@ -765,38 +807,323 @@ void ProxyService::importSubscription(const QString &name, const QString &source
     else
         save(QFile::exists(source) ? readBytes(source) : source.toUtf8(), {});
 }
-void ProxyService::activateSubscription(const QString &id) {
-    if (process.state() != QProcess::NotRunning) {
-        fail("请先断开代理，再切换订阅配置。");
-        return;
+static QJsonObject subscriptionItem(const QJsonObject &index, const QString &id) {
+    for (const auto &value : index.value("subscriptions").toArray())
+        if (value.toObject().value("id") == id)
+            return value.toObject();
+    return {};
+}
+
+static QString libraryFile(const Storage &store, const QJsonObject &item) {
+    const auto file = item.value("config_file").toString();
+    return file.isEmpty() || QFileInfo(file).fileName() != file || file == "." || file == ".."
+               ? QString() : store.file("profiles/library/" + file);
+}
+
+static void updateSubscriptionItem(QJsonObject &index, const QJsonObject &item) {
+    auto items = index.value("subscriptions").toArray();
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        if (items[i].toObject().value("id") == item.value("id")) {
+            items[i] = item;
+            break;
+        }
     }
-    auto index = subscriptions();
-    for (const auto &v : index.value("subscriptions").toArray()) {
-        auto item = v.toObject();
-        if (item.value("id") != id)
+    index["subscriptions"] = items;
+}
+
+static bool saveSubscriptionFiles(const QList<QPair<QString, QByteArray>> &files, QString &error) {
+    QList<std::optional<QByteArray>> previous;
+    for (const auto &[path, data] : files) {
+        QFile file(path);
+        if (!file.exists()) {
+            previous.append(std::nullopt);
+        } else {
+            if (!file.open(QIODevice::ReadOnly)) {
+                error = file.errorString();
+                return false;
+            }
+            previous.append(file.readAll());
+            if (file.error() != QFileDevice::NoError) {
+                error = file.errorString();
+                return false;
+            }
+        }
+    }
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        if (writeBytes(files[i].first, files[i].second, &error))
             continue;
-        const auto file = item.value("config_file").toString();
-        if (QFileInfo(file).fileName() != file) {
-            fail("订阅配置路径无效");
-            return;
+        while (i > 0) {
+            --i;
+            const auto &path = files[i].first;
+            const auto &old = previous[i];
+            if (!(old ? writeBytes(path, *old) : QFile::remove(path)))
+                error += "\n无法恢复 " + QFileInfo(path).fileName();
         }
-        auto data = readBytes(store.file("profiles/library/" + file));
-        QString e;
-        if (data.isEmpty() || !writeBytes(store.file("profiles/active.yaml"), data, &e)) {
-            fail("无法切换订阅：" + e);
-            return;
-        }
-        index["active_id"] = id;
-        if (!writeObject(store.file("profiles/library/index.json"), index, &e)) {
-            fail(e);
-            return;
-        }
-        emit subscriptionsChanged();
-        emit logged("已选择订阅：" + item.value("name").toString());
-        return;
+        return false;
+    }
+    return true;
+}
+
+void ProxyService::showSubscriptionStatus(const QString &id, SubscriptionStatus status) {
+    subscriptionStatuses.insert(id, std::move(status));
+    emit subscriptionStatusChanged(id);
+}
+
+static QString subscriptionProblem(QString message) {
+    // Download and validation diagnostics can include the subscription URL and its access token.
+    static const QRegularExpression url(R"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"<>]+)");
+    return message.trimmed().replace(url, "[链接已隐藏]");
+}
+
+void ProxyService::finishSubscription(const QString &message, bool success, bool automatic, const QString &outcome) {
+    const auto id = std::exchange(subscriptionOperationId, {});
+    if (automatic && !success)
+        subscriptionRetryAt[id] = QDateTime::currentSecsSinceEpoch() + 300;
+    if (success) {
+        showSubscriptionStatus(id, {message, {}});
+    } else {
+        const auto result = outcome.isEmpty() ? QString("已保留原配置，未应用新订阅。") : outcome;
+        showSubscriptionStatus(id, {result, subscriptionProblem(message), true});
+    }
+    updatingSubscription = false;
+    emit subscriptionsChanged();
+    emit changed();
+    if (automatic) {
+        emit logged(success ? message : subscriptionProblem(message) + " " + outcome);
+    } else if (success) {
+        emit logged(message);
+        emit subscriptionApplied(message);
+    } else {
+        fail(subscriptionProblem(message) + (outcome.isEmpty() ? QString() : "\n" + outcome));
     }
 }
+
+void ProxyService::completeSubscriptionRecovery(const QString &error) {
+    const auto recovery = std::exchange(subscriptionRecovery, std::nullopt).value();
+    const QString result = error.isEmpty() ? "已用原订阅重新连接。" : "已保留原订阅，重新连接失败。";
+    auto detail = subscriptionProblem(recovery.error);
+    if (!error.isEmpty())
+        detail += "\n" + subscriptionProblem(error);
+    showSubscriptionStatus(recovery.id, {result, detail, true});
+}
+
+void ProxyService::reloadSubscriptionConfig(const QByteArray &yaml, std::function<void(int, QString)> complete) {
+    QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/configs?force=true").arg(store.controllerPort())));
+    request.setRawHeader("Authorization", "Bearer " + controlSecret().toUtf8());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    const QJsonObject body{{"payload", QString::fromUtf8(yaml)}};
+    auto reply = api.manager.put(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    QTimer::singleShot(30000, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::finished, this, [reply, complete = std::move(complete)] {
+        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QString message;
+        if (status != 204 || reply->error() != QNetworkReply::NoError) {
+            const auto data = reply->isOpen() ? reply->readAll() : QByteArray();
+            message = QJsonDocument::fromJson(data).object().value("message").toString(reply->errorString());
+            if (status == 204)
+                status = 0;
+        }
+        reply->deleteLater();
+        complete(status, message);
+    });
+}
+
+void ProxyService::recoverSubscriptionConfig(quint64 epoch, const QByteArray &previous, QString error,
+                                              bool automatic, bool reloadUncertain) {
+    showSubscriptionStatus(subscriptionOperationId, {"正在恢复原订阅…", subscriptionProblem(error), true});
+    auto complete = [this, epoch, error, automatic](bool restored) {
+        if (epoch != generation) {
+            finishSubscription("订阅操作已取消", false, automatic);
+            return;
+        }
+        if (restored && process.state() == QProcess::Running) {
+            finishSubscription(error, false, automatic, "已恢复原来的运行配置。");
+            refreshNodeList();
+            return;
+        }
+        const bool useSystemProxy = systemEnabled || enableSystemProxyOnConnect;
+        const auto restartEpoch = generation + 1;
+        auto restart = [this, restartEpoch, useSystemProxy] {
+            if (generation != restartEpoch || !subscriptionRecovery)
+                return;
+            subscriptionRecovery->starting = true;
+            start(useSystemProxy);
+            if (subscriptionRecovery && !busy && process.state() == QProcess::NotRunning)
+                completeSubscriptionRecovery("内核无法启动，请重试连接。");
+        };
+        if (process.state() != QProcess::NotRunning)
+            connect(&process, &QProcess::finished, this, [this, restart] {
+                QTimer::singleShot(0, this, restart);
+            }, Qt::SingleShotConnection);
+        else
+            QTimer::singleShot(0, this, restart);
+        const auto id = subscriptionOperationId;
+        stop();
+        finishSubscription(error, false, automatic, "已保留原订阅，正在重新连接…");
+        subscriptionRecovery = SubscriptionRecovery{id, error};
+    };
+    // A timed-out write may still be running in the controller. Restart with the saved config in that case.
+    if (reloadUncertain || process.state() != QProcess::Running) {
+        complete(false);
+        return;
+    }
+    reloadSubscriptionConfig(previous, [complete](int status, const QString &) { complete(status == 204); });
+}
+
+void ProxyService::applySubscription(QString id, QByteArray source, bool refresh, bool automatic) {
+    auto index = subscriptions();
+    auto item = subscriptionItem(index, id);
+    const auto path = libraryFile(store, item);
+    if (item.isEmpty() || path.isEmpty() || source.isEmpty()) {
+        finishSubscription("无法读取订阅配置", false, automatic);
+        return;
+    }
+    const bool apply = !refresh || index.value("active_id") == id;
+    const bool live = apply && connected;
+    const auto epoch = generation;
+    const auto name = item.value("name").toString("订阅");
+    const auto runtimePath = store.runtime("native.yaml");
+    auto previous = live ? readBytes(runtimePath) : QByteArray();
+    if (live && previous.isEmpty()) {
+        finishSubscription("无法备份当前运行配置，已取消订阅操作", false, automatic);
+        return;
+    }
+    if (live) {
+        try {
+            auto p = YAML::Load(previous.constData());
+            p["mode"] = s(mode);
+            previous = QByteArray::fromStdString(YAML::Dump(p));
+        } catch (const std::exception &) {
+            finishSubscription("无法读取当前运行配置，已取消订阅操作", false, automatic);
+            return;
+        }
+    }
+    auto commit = [this, index, item, id, source, path, name, runtimePath, apply, live, refresh, automatic,
+                   epoch, previous](const QByteArray &runtime) mutable {
+        if (epoch != generation || (live && process.state() != QProcess::Running)) {
+            if (live && epoch == generation) {
+                recoverSubscriptionConfig(epoch, previous, "内核在应用订阅时退出。", automatic, true);
+                return;
+            }
+            finishSubscription("订阅操作已取消", false, automatic);
+            return;
+        }
+        if (!live)
+            showSubscriptionStatus(id, {"正在保存订阅…", {}});
+        QList<QPair<QString, QByteArray>> files;
+        if (refresh) {
+            const auto minutes = item.value("update_interval_minutes").toInt();
+            const auto now = QDateTime::currentSecsSinceEpoch();
+            item["last_success_at"] = now;
+            item["next_update_at"] = minutes > 0 ? now + qint64(minutes) * 60 : 0;
+            updateSubscriptionItem(index, item);
+            files.append({path, source});
+        }
+        if (apply) {
+            index["active_id"] = id;
+            files.append({store.file("profiles/active.yaml"), source});
+        }
+        if (live)
+            files.append({runtimePath, runtime});
+        files.append({store.file("profiles/library/index.json"), QJsonDocument(index).toJson()});
+        QString error;
+        if (!saveSubscriptionFiles(files, error)) {
+            const auto message = "保存订阅失败：" + error;
+            if (live)
+                recoverSubscriptionConfig(epoch, previous, message, automatic, false);
+            else
+                finishSubscription(message, false, automatic, "保存失败，未切换订阅。");
+            return;
+        }
+        subscriptionRetryAt.remove(id);
+        if (live) {
+            ++nodeListRevision;
+            nodeRequestPending = false;
+            nodesLoaded = false;
+            connections = {};
+            nodeFailures = 0;
+        }
+        const QString action = refresh ? "订阅已刷新：" : "已选择订阅：";
+        finishSubscription(action + name + (live ? "，已生效" : apply ? "，连接时生效" : ""), true, automatic);
+        if (live)
+            refreshNodeList();
+    };
+    if (!apply || (!live && !QFileInfo(corePath()).isFile())) {
+        // The first connection will install the bundled core and validate its configuration.
+        try {
+            profileFromText(source);
+        } catch (const std::exception &e) {
+            finishSubscription("配置校验失败：" + QString::fromUtf8(e.what()), false, automatic);
+            return;
+        }
+        commit({});
+        return;
+    }
+    auto watcher = new QFutureWatcher<PreparedProfile>(this);
+    connect(watcher, &QFutureWatcher<PreparedProfile>::finished, this,
+            [this, watcher, commit, epoch, live, previous, automatic]() mutable {
+        const auto [runtime, failure] = watcher->result();
+        watcher->deleteLater();
+        auto temp = std::make_shared<QTemporaryDir>(store.runtime("subscription-XXXXXX"));
+        QString error;
+        const auto candidate = temp->filePath("candidate.yaml");
+        if (epoch != generation || (live && !connected)) {
+            finishSubscription("订阅操作已取消", false, automatic);
+        } else if (!failure.isEmpty() || !temp->isValid() || !writeBytes(candidate, runtime, &error)) {
+            if (!temp->isValid())
+                error = temp->errorString();
+            finishSubscription("无法准备订阅配置：" + (failure.isEmpty() ? error : failure), false, automatic);
+        } else {
+            runProcess(this, corePath(), {"-t", "-d", store.runtime(), "-f", candidate},
+                       [this, commit, temp, epoch, live, previous, automatic, runtime](int code, QByteArray out,
+                                                                                     QByteArray err) mutable {
+                if (epoch != generation || (live && !connected)) {
+                    finishSubscription("订阅操作已取消", false, automatic);
+                } else if (code != 0) {
+                    finishSubscription("配置校验失败：" + QString::fromUtf8(out + err).right(1800), false, automatic);
+                } else if (!live) {
+                    commit(runtime);
+                } else {
+                    showSubscriptionStatus(subscriptionOperationId, {"正在应用到 Mihomo…", {}});
+                    reloadSubscriptionConfig(runtime, [this, commit, epoch, previous, automatic, runtime]
+                                                       (int status, QString message) mutable {
+                        if (epoch != generation)
+                            finishSubscription("订阅操作已取消", false, automatic);
+                        else if (status == 204)
+                            commit(runtime);
+                        else
+                            recoverSubscriptionConfig(epoch, previous, "无法应用订阅：" + message,
+                                                      automatic, status == 0);
+                    });
+                }
+            });
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([rules = store.runtime("rules"), source, routing = readObject(store.file("application_routing.json")),
+                                          mixed = store.mixedPort(), controller = store.controllerPort(),
+                                          secret = controlSecret(), tun = tunEnabled, mode = live ? mode : QString()] {
+        return prepareRuntimeProfile(rules, source, routing, mixed, controller, secret, tun, mode);
+    }));
+}
+
+void ProxyService::activateSubscription(const QString &id) {
+    if (subscriptionBusy() || busy || (process.state() != QProcess::NotRunning && !connected)) {
+        fail("请等待当前连接或订阅操作完成。");
+        return;
+    }
+    const auto path = libraryFile(store, subscriptionItem(subscriptions(), id));
+    subscriptionOperationId = id;
+    updatingSubscription = true;
+    showSubscriptionStatus(id, {"正在校验配置…", {}});
+    emit changed();
+    applySubscription(id, path.isEmpty() ? QByteArray() : readBytes(path), false, false);
+}
+
 void ProxyService::removeSubscription(const QString &id) {
+    if (subscriptionBusy()) {
+        fail("请等待当前订阅操作完成。");
+        return;
+    }
     auto index = subscriptions();
     if (index.value("active_id") == id) {
         fail("请先选择其他订阅，再删除当前订阅。");
@@ -812,43 +1139,88 @@ void ProxyService::removeSubscription(const QString &id) {
     QString e;
     if (!writeObject(store.file("profiles/library/index.json"), index, &e))
         fail(e);
-    else
+    else {
+        subscriptionRetryAt.remove(id);
+        subscriptionStatuses.remove(id);
         emit subscriptionsChanged();
+    }
 }
 void ProxyService::refreshSubscription(const QString &id) {
-    for (const auto &v : subscriptions().value("subscriptions").toArray()) {
-        auto item = v.toObject();
-        if (item.value("id") != id)
-            continue;
-        const auto url = item.value("url").toString();
-        if (url.isEmpty()) {
-            fail("本地配置没有可刷新的订阅地址。");
-            return;
-        }
-        downloads.get(
-            QUrl(url),
-            [this, item, id](QByteArray data, QString e) {
-                if (!e.isEmpty()) {
-                    fail(e);
-                    return;
-                }
-                try {
-                    auto p = profileFromText(data);
-                    YAML::Emitter out;
-                    out << p;
-                    if (!writeBytes(store.file("profiles/library/" + item.value("config_file").toString()),
-                                    QByteArray(out.c_str()), &e))
-                        throw std::runtime_error(e.toStdString());
-                    if (subscriptions().value("active_id") == id && process.state() == QProcess::NotRunning)
-                        activateSubscription(id);
-                    emit logged("订阅已更新");
-                } catch (const std::exception &x) {
-                    fail(QString::fromUtf8(x.what()));
-                }
-            },
-            60000, true);
+    refreshSubscription(id, false);
+}
+
+void ProxyService::refreshSubscription(const QString &id, bool automatic) {
+    if (subscriptionBusy() || busy || (process.state() != QProcess::NotRunning && !connected)) {
+        if (!automatic)
+            fail("请等待当前连接或订阅操作完成。");
         return;
     }
+    const auto item = subscriptionItem(subscriptions(), id);
+    const auto url = item.value("url").toString();
+    if (url.isEmpty()) {
+        if (!automatic)
+            fail("本地配置没有可刷新的订阅地址。");
+        return;
+    }
+    subscriptionOperationId = id;
+    updatingSubscription = true;
+    showSubscriptionStatus(id, {automatic ? "自动更新：正在下载订阅…" : "正在下载订阅…", {}});
+    emit changed();
+    downloads.get(QUrl(url), [this, id, automatic](QByteArray data, QString error) {
+        if (!error.isEmpty()) {
+            finishSubscription("刷新订阅失败：" + error, false, automatic);
+            return;
+        }
+        showSubscriptionStatus(id, {"正在校验配置…", {}});
+        try {
+            applySubscription(id, QByteArray::fromStdString(YAML::Dump(profileFromText(data))), true, automatic);
+        } catch (const std::exception &e) {
+            finishSubscription("配置校验失败：" + QString::fromUtf8(e.what()), false, automatic);
+        }
+    }, 60000, true);
+}
+
+void ProxyService::setSubscriptionUpdateInterval(const QString &id, int minutes) {
+    if (subscriptionBusy()) {
+        fail("请等待当前订阅操作完成。");
+        return;
+    }
+    auto index = subscriptions();
+    auto item = subscriptionItem(index, id);
+    if (item.value("url").toString().isEmpty() || minutes < 0 || minutes > 10080)
+        return;
+    item["update_interval_minutes"] = minutes;
+    item["next_update_at"] = minutes > 0 ? QDateTime::currentSecsSinceEpoch() + qint64(minutes) * 60 : 0;
+    updateSubscriptionItem(index, item);
+    QString error;
+    if (!writeObject(store.file("profiles/library/index.json"), index, &error)) {
+        fail("无法保存自动更新间隔：" + error);
+        return;
+    }
+    subscriptionRetryAt.remove(id);
+    emit subscriptionsChanged();
+}
+
+void ProxyService::updateDueSubscription() {
+    if (subscriptionBusy() || busy || (process.state() != QProcess::NotRunning && !connected))
+        return;
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    for (const auto &value : subscriptions().value("subscriptions").toArray()) {
+        const auto item = value.toObject();
+        const auto id = item.value("id").toString();
+        const auto minutes = item.value("update_interval_minutes").toInt();
+        const auto next = subscriptionNextUpdate(item);
+        if (minutes <= 0 || minutes > 10080 || id.isEmpty() || item.value("url").toString().isEmpty() ||
+            next > now)
+            continue;
+        refreshSubscription(id, true);
+        return;
+    }
+}
+
+qint64 ProxyService::subscriptionNextUpdate(const QJsonObject &item) const {
+    return qMax(item.value("next_update_at").toInteger(),
+                subscriptionRetryAt.value(item.value("id").toString()));
 }
 
 QJsonObject selectWindowsCore(const QJsonArray &assets) {

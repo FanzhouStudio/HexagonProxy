@@ -1090,6 +1090,195 @@ if (Test-Path (Join-Path $PSScriptRoot 'fail')) { $result = @{ok=$false; message
         QCOMPARE(delay->text(), QString("未测速"));
         QVERIFY(!refresh->isEnabled() && !test->isEnabled());
     }
+    void subscriptionCardReportsProgressAndFailure() {
+        QTemporaryDir dir;
+        Storage storage(dir.path(), dir.path() + "/old");
+        QTcpServer origin;
+        QVERIFY(origin.listen(QHostAddress::LocalHost, 0));
+        connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+            auto socket = origin.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
+        });
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        const auto url = QString("http://127.0.0.1:%1/profile?token=fixture-secret").arg(origin.serverPort());
+        QVERIFY(writeObject(storage.file("profiles/library/index.json"),
+            {{"active_id", "remote"}, {"subscriptions", QJsonArray{QJsonObject{
+                {"id", "remote"}, {"name", "在线订阅"}, {"type", "http"}, {"config_file", "remote.yaml"},
+                {"url", url}, {"last_success_at", now - 3600}, {"update_interval_minutes", 120},
+                {"next_update_at", now + 3600}}}}}));
+
+        MainWindow window(storage, true);
+        window.resize(1536, 816);
+        window.show();
+        window.findChild<QListWidget *>("navigation")->setCurrentRow(2);
+        const auto cardLabel = [&](const QString &name) -> QString {
+            for (auto l : window.findChildren<QLabel *>(name))
+                if (l->isVisibleTo(&window))
+                    return l->text();
+            return {};
+        };
+        const auto date = [](qint64 seconds) {
+            return QDateTime::fromSecsSinceEpoch(seconds).toLocalTime().toString("yyyy-MM-dd HH:mm");
+        };
+        QTRY_VERIFY(cardLabel("subscriptionSchedule").contains(date(now - 3600)));
+        QVERIFY(cardLabel("subscriptionSchedule").contains(date(now + 3600)));
+        const auto controls = window.findChild<QWidget *>("subscriptionCards")->findChildren<QPushButton *>();
+        auto refresh = std::find_if(controls.begin(), controls.end(), [](const QPushButton *button) {
+            return button->text() == "刷新订阅";
+        });
+        QVERIFY(refresh != controls.end());
+        (*refresh)->click();
+        QVERIFY(cardLabel("subscriptionStatus").contains("正在下载"));
+        QTRY_VERIFY(!window.proxy.subscriptionBusy());
+        QTRY_VERIFY(cardLabel("subscriptionStatus").contains("已保留原配置"));
+        const auto failure = cardLabel("subscriptionFailure");
+        QVERIFY(failure.contains("503"));
+        QVERIFY(!failure.contains("fixture-secret"));
+        QVERIFY(cardLabel("subscriptionSchedule").contains(date(now - 3600)));
+        QVERIFY(cardLabel("subscriptionSchedule").contains(date(now + 3600)));
+    }
+
+    void liveSubscriptionSwitching() {
+        if (qEnvironmentVariable("HEXAGON_LIVE_CORE") != "1")
+            QSKIP("Enable HEXAGON_LIVE_CORE for real Mihomo integration");
+        QTemporaryDir dir;
+        Storage storage(dir.path(), dir.path() + "/old");
+        QTcpServer mixed, controller, subscription;
+        QVERIFY(mixed.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(controller.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(subscription.listen(QHostAddress::LocalHost, 0));
+        storage.settings["mixed_port"] = mixed.serverPort();
+        storage.settings["controller_port"] = controller.serverPort();
+        mixed.close();
+        controller.close();
+        const auto profile = [](const QByteArray &group, const QByteArray &target = "DIRECT") -> QByteArray {
+            return "proxies: []\nproxy-groups:\n  - name: " + group + "\n    type: select\n    proxies: [" +
+                   target + "]\nrules:\n  - MATCH," + group + "\n";
+        };
+        const auto indexPath = storage.file("profiles/library/index.json");
+        const auto activePath = storage.file("profiles/active.yaml");
+        const auto aPath = storage.file("profiles/library/a.yaml");
+        const auto goodA = profile("Fixture-A");
+        QVERIFY(writeBytes(activePath, goodA));
+        QVERIFY(writeBytes(aPath, goodA));
+        QVERIFY(writeBytes(storage.file("profiles/library/b.yaml"), profile("Fixture-B")));
+        QVERIFY(writeBytes(storage.file("profiles/library/bad.yaml"), profile("Broken", "Missing-Node")));
+        const auto url = QString("http://127.0.0.1:%1/profile").arg(subscription.serverPort());
+        QVERIFY(writeObject(indexPath, {{"active_id", "a"},
+            {"subscriptions", QJsonArray{
+                QJsonObject{{"id", "a"}, {"name", "A"}, {"config_file", "a.yaml"}, {"url", url}},
+                QJsonObject{{"id", "b"}, {"name", "B"}, {"config_file", "b.yaml"}},
+                QJsonObject{{"id", "bad"}, {"name", "Bad"}, {"config_file", "bad.yaml"}}
+            }}}));
+        QByteArray response = profile("Refreshed-A");
+        int downloads = 0;
+        connect(&subscription, &QTcpServer::newConnection, &subscription, [&] {
+            auto socket = subscription.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n"))
+                    return;
+                socket->readAll();
+                ++downloads;
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(response.size()) + "\r\n\r\n" + response);
+                socket->disconnectFromHost();
+            });
+        });
+
+        ProxyService service(storage);
+        const auto cleanup = qScopeGuard([&] {
+            service.shutdown();
+            if (service.process.state() != QProcess::NotRunning && !service.process.waitForFinished(1000)) {
+                service.process.kill();
+                service.process.waitForFinished(3000);
+            }
+        });
+        service.start();
+        QTRY_VERIFY_WITH_TIMEOUT(service.connected || !service.lastError.isEmpty(), 30000);
+        QVERIFY2(service.connected, qPrintable(service.lastError));
+        QTRY_VERIFY(service.proxies.contains("Fixture-A"));
+        const auto pid = service.process.processId();
+        service.setMode("global");
+        QTRY_COMPARE(service.mode, QString("global"));
+
+        QStringList phases;
+        connect(&service, &ProxyService::subscriptionStatusChanged, this, [&](const QString &id) {
+            phases.append(service.subscriptionStatus(id).summary);
+        });
+        service.refreshSubscription("a");
+        QTRY_VERIFY_WITH_TIMEOUT(!service.subscriptionBusy(), 20000);
+        QTRY_VERIFY(service.proxies.contains("Refreshed-A"));
+        QCOMPARE(readBytes(activePath), readBytes(aPath));
+        QCOMPARE(service.process.processId(), pid);
+        QCOMPARE(phases.mid(0, 3), QStringList({"正在下载订阅…", "正在校验配置…", "正在应用到 Mihomo…"}));
+        const auto refreshed = service.subscriptions().value("subscriptions").toArray().first().toObject();
+        QVERIFY(refreshed.value("last_success_at").toInteger() > 0);
+        QJsonObject currentMode;
+        service.request("/configs", "GET", {}, [&](QJsonObject r) { currentMode = r; });
+        QTRY_COMPARE(currentMode.value("mode").toString(), QString("global"));
+
+        service.activateSubscription("b");
+        QTRY_VERIFY_WITH_TIMEOUT(!service.subscriptionBusy(), 20000);
+        QTRY_VERIFY(service.proxies.contains("Fixture-B"));
+        QCOMPARE(service.subscriptions().value("active_id").toString(), QString("b"));
+        QCOMPARE(service.process.processId(), pid);
+        const auto goodB = readBytes(activePath);
+        QSignalSpy errors(&service, &ProxyService::errorOccurred);
+        service.activateSubscription("bad");
+        QTRY_VERIFY_WITH_TIMEOUT(!service.subscriptionBusy(), 20000);
+        QVERIFY(!errors.isEmpty());
+        QCOMPARE(service.subscriptions().value("active_id").toString(), QString("b"));
+        QCOMPARE(readBytes(activePath), goodB);
+        QCOMPARE(service.process.processId(), pid);
+        QVERIFY(service.proxies.contains("Fixture-B"));
+        QVERIFY(service.subscriptionStatus("bad").summary.contains("已保留原配置"));
+
+        {
+            const auto permissions = QFile::permissions(indexPath);
+            const auto restorePermissions = qScopeGuard([&] { QFile::setPermissions(indexPath, permissions); });
+            QVERIFY(QFile::setPermissions(indexPath, QFileDevice::ReadOwner | QFileDevice::ReadUser));
+            errors.clear();
+            service.activateSubscription("a");
+            QTRY_VERIFY_WITH_TIMEOUT(!service.subscriptionBusy(), 20000);
+            QVERIFY(!errors.isEmpty());
+            QVERIFY(errors.last().first().toString().contains("已恢复原来的运行配置"));
+            QVERIFY(service.subscriptionStatus("a").summary.contains("已恢复原来的运行配置"));
+            QVERIFY(service.subscriptionStatus("a").detail.contains("保存订阅失败"));
+            QCOMPARE(service.subscriptions().value("active_id").toString(), QString("b"));
+            QCOMPARE(readBytes(activePath), goodB);
+            QCOMPARE(service.process.processId(), pid);
+            QJsonObject restored;
+            service.request("/proxies", "GET", {}, [&](QJsonObject r) { restored = r.value("proxies").toObject(); });
+            QTRY_VERIFY(restored.contains("Fixture-B"));
+            QVERIFY(!restored.contains("Refreshed-A"));
+        }
+
+        service.activateSubscription("a");
+        QTRY_VERIFY_WITH_TIMEOUT(!service.subscriptionBusy(), 20000);
+        service.setSubscriptionUpdateInterval("a", 1);
+        auto index = service.subscriptions();
+        auto items = index.value("subscriptions").toArray();
+        auto a = items.at(0).toObject();
+        QCOMPARE(a.value("update_interval_minutes").toInt(), 1);
+        a["next_update_at"] = QDateTime::currentSecsSinceEpoch() - 120;
+        items[0] = a;
+        index["subscriptions"] = items;
+        response = profile("Automatic-A");
+        QVERIFY(writeObject(indexPath, index));
+        QTRY_VERIFY_WITH_TIMEOUT(service.proxies.contains("Automatic-A"), 18000);
+        QCOMPARE(downloads, 2);
+        QCOMPARE(service.process.processId(), pid);
+        QCOMPARE(readBytes(activePath), readBytes(aPath));
+        service.setSubscriptionUpdateInterval("a", 0);
+        QCOMPARE(service.subscriptions().value("subscriptions").toArray().first().toObject()
+                     .value("update_interval_minutes").toInt(), 0);
+    }
     void liveCore_data() {
         QTest::addColumn<bool>("useLegacyCore");
         QTest::newRow("offline-first-launch") << false;
