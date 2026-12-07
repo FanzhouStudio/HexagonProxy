@@ -4,7 +4,7 @@
 
 HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节点切换、PowerShell / CMD 终端、Codex / Antigravity 账号管理。
 
-**0.7.2 使用 C++20 / Qt Widgets。** 窗口按钮直接调用原生窗口接口，各页面保持控件实例，后台进程和网络请求异步执行。旧版 Godot 源码保留在仓库中。
+主分支的 Windows 客户端使用 **C++20 / Qt Widgets**，源码位于 `native/`。旧版 Godot 客户端的源码可从 Git 历史获取。
 
 ## 使用
 
@@ -53,7 +53,7 @@ node tools/setup_native_toolchain.mjs
 ./tools/build_windows_release.ps1
 ```
 
-输出 `dist/HexagonProxy.exe` 和 `dist/SHA256SUMS.txt`。旧包若正在运行，构建脚本将它保留为 build 内的 `.running` 文件后放入新包，不结束用户进程。历史 Godot 构建脚本保留为 `tools/build_legacy_godot.ps1`。
+输出 `dist/HexagonProxy.exe` 和 `dist/SHA256SUMS.txt`。旧包若正在运行，构建脚本将它保留为 build 内的 `.running` 文件后放入新包，不结束用户进程。
 
 Microsoft Store 版复用上一步部署的原生客户端和资源。在 PowerShell 7 中运行：
 

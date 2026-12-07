@@ -8,7 +8,6 @@ HexagonProxy 0.5.0 的主客户端使用 C++20 / Qt Widgets；不加载 Godot �
 - Qt Core / GUI / Widgets / Network / Concurrent / SVG 使用动态库；随包附 LGPL-3.0 和 GPL-3.0 许可证原文。各组件的具体许可见其对应源码与 Qt SBOM。
 - yaml-cpp 0.8.0（MIT）：<https://github.com/jbeder/yaml-cpp/tree/0.8.0>，完整 MIT 许可保留为 `YAML-CPP-LICENSE.txt`。
 - Windows CRT 使用 Visual Studio 的正式 Redistributable 目录中的 x64 CRT，继续适用 Microsoft 对这些可再分发文件的许可。
-- WebView2 SDK 1.0.4370.26 使用 Microsoft 官方 NuGet 包，静态链接加载器，不捆绑浏览器主程序。随包保留 `WEBVIEW2-LICENSE.txt`；工作区使用系统的 Evergreen Runtime 在客户端 HWND 内显示，未调用外部浏览器。
 
 唯一交付包仍为 `HexagonProxy.exe`。它首先用独立 C++ 启动器将 Qt DLL、插件、C++ 客户端及第三方资源展开到当前用户的 `%LOCALAPPDATA%/FanzhouStudio/HexagonProxy/runtime/<payload hash>/`，然后启动同名客户端。运行时不需要安装 Qt SDK。
 

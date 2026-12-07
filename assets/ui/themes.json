@@ -30,9 +30,7 @@
         "border": "#555149",
         "rail": "#393630",
         "primary_text": "#302c24"
-      },
-      "button_textures": {},
-      "panel_textures": {}
+      }
     },
     {
       "id": "blue_healing",
@@ -46,10 +44,6 @@
         "#d2d6f7",
         "#d3eed9"
       ],
-      "toggle_icons": {
-        "on": "res://assets/ui/toggle_light_on.svg",
-        "off": "res://assets/ui/toggle_light_off.svg"
-      },
       "colors": {
         "text": "#202024",
         "muted": "#34343b",
@@ -75,9 +69,7 @@
         "overlay_text": "#202024",
         "primary_text": "#ffffff",
         "background_modulate": "#ffffff"
-      },
-      "button_textures": {},
-      "panel_textures": {}
+      }
     },
     {
       "id": "midnight",
@@ -91,10 +83,6 @@
         "#44475a",
         "#414b4a"
       ],
-      "toggle_icons": {
-        "on": "res://assets/ui/toggle_dark_on.svg",
-        "off": "res://assets/ui/toggle_dark_off.svg"
-      },
       "colors": {
         "text": "#ffffff",
         "muted": "#eeeef2",
@@ -120,9 +108,7 @@
         "overlay_text": "#ffffff",
         "primary_text": "#292333",
         "background_modulate": "#ffffff"
-      },
-      "button_textures": {},
-      "panel_textures": {}
+      }
     }
   ]
 }
