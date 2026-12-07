@@ -1,8 +1,8 @@
-# 获取HexagonProxy对应源码
+# 获取 HexagonProxy 对应源码
 
-HexagonProxy的官方源码仓库：
-
-https://github.com/FanzhouStudio/HexagonProxy
+- [HexagonProxy 官方网站](https://hexagon.fanzhoustudio.com/)
+- [官方源码仓库](https://github.com/FanzhouStudio/HexagonProxy)
+- [GitHub 版本发布与源码归档](https://github.com/FanzhouStudio/HexagonProxy/releases)
 
 从 GitHub Releases 下载官方二进制时，请在同一 Release 页面下载 GitHub 自动生成的 `Source code (zip)` 或 `Source code (tar.gz)`，以取得与该版本标签对应的源码。开发分支可能已经包含尚未进入该二进制版本的修改，因此需要精确对应版本时应以 Release 标签的源码归档为准。
 

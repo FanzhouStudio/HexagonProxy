@@ -1,14 +1,20 @@
 <p align="center"><img src="assets/app_icon.png" width="96" alt="HexagonProxy"></p>
 <h1 align="center">HexagonProxy</h1>
 <p align="center">六角恐龙，守护每一次连接 · Windows C++ / Qt Widgets 客户端</p>
+<p align="center"><a href="https://hexagon.fanzhoustudio.com/">官方网站</a> · <a href="https://github.com/FanzhouStudio/HexagonProxy/releases/latest">最新版本</a> · <a href="https://github.com/FanzhouStudio/HexagonProxy/issues">问题反馈</a></p>
 
 HexagonProxy 集成 Mihomo 代理、订阅、节点、应用分流、备用节点切换、PowerShell / CMD 终端、Codex / Antigravity 账号管理。
 
-主分支的 Windows 客户端使用 **C++20 / Qt Widgets**，源码位于 `native/`。旧版 Godot 客户端的源码可从 Git 历史获取。
+## 下载
+
+便携版适用于 Windows 10/11 x64，下载后直接运行 `HexagonProxy.exe`。
+
+- **GitHub** 提供最新便携版、版本说明和 SHA-256 校验文件。[下载便携版](https://github.com/FanzhouStudio/HexagonProxy/releases/latest/download/HexagonProxy.exe) · [下载 SHA256SUMS.txt](https://github.com/FanzhouStudio/HexagonProxy/releases/latest/download/SHA256SUMS.txt)
+- **官网**提供百度网盘分享链接和提取码。Microsoft Store 版公开后，商店安装入口也会在此显示。[官网下载区](https://hexagon.fanzhoustudio.com/#download)
 
 ## 使用
 
-Windows x64 便携版为 `HexagonProxy.exe`，另附 `SHA256SUMS.txt`。便携版启动器展开客户端、Qt 动态库和离线资源后运行。Microsoft Store 版使用 MSIX 安装，两种包均附有官方 Mihomo 兼容版压缩包。已有内核会继续使用。新用户导入配置后点击「一键连接」，客户端会自动校验并安装内置内核，首次安装无需访问 GitHub。也可从 **设置 → 内核与启动 → 加载内置内核** 手动安装。
+便携版内置官方 Mihomo 兼容版。新用户导入配置后点击「一键连接」，客户端会在本地校验并安装内置内核。也可从 **设置 → 内核与启动 → 加载内置内核** 手动安装。已有内核的用户可继续使用当前内核。
 
 1. 在订阅页导入 Mihomo YAML、订阅 URL 或分享链接。
 2. 在订阅页直接切换配置。连接中切换或刷新当前订阅时，卡片会显示下载、校验、应用进度和失败后的恢复结果。每个在线订阅也会显示上次成功更新和下次计划更新时间。点击「自动更新」设置间隔分钟数，填 0 关闭。连接后可在节点页选线路、测速和标记备用节点。
@@ -38,6 +44,8 @@ Windows x64 便携版为 `HexagonProxy.exe`，另附 `SHA256SUMS.txt`。便携�
 
 ## 从源码构建
 
+Windows 客户端使用 **C++20 / Qt Widgets**，源码位于 `native/`。旧版 Godot 客户端的源码可从 Git 历史获取。
+
 需要 Windows 10/11 x64、Visual Studio C++ 构建工具（含 Windows SDK、CMake、Ninja）、Node.js 24 和 PowerShell 7。构建脚本准备 Qt、yaml-cpp 和固定版本的官方 Mihomo 兼容版。内核压缩包首次下载后会按 SHA-256 校验，后续构建复用本地缓存；也可先运行 `./tools/prepare_bundled_core.ps1` 单独准备内核。
 
 ```powershell
@@ -65,10 +73,10 @@ Microsoft Store 版复用上一步部署的原生客户端和资源。在 PowerS
 
 ## 验证
 
-默认构建运行 QtTest：配置解析、数据迁移、账号入口删除与按钮悬浮持久性。真实集成测试可设置 `HEXAGON_LIVE_CORE=1` / `HEXAGON_TEST_CORE`，通过 Windows 平台运行 `hexagon_native_tests.exe`。这些测试使用临时目录，不切换真实用户账号。
+默认构建运行原生客户端和桌宠的 QtTest。要运行 Mihomo 集成测试，设置 `HEXAGON_LIVE_CORE=1` 后运行 `hexagon_native_tests.exe`。可通过 `HEXAGON_TEST_CORE` 指定用于验证旧版内核迁移的可执行文件。测试使用临时目录。
 
 ## 许可
 
 原创源码采用 [AGPL-3.0-only](LICENSE)，商业授权见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。Qt 动态库、yaml-cpp、Mihomo 和其他第三方组件各自保留上游许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [Qt 构建说明](third_party/qt/UPSTREAM.md)。
 
-[源码仓库与下载](https://github.com/FanzhouStudio/HexagonProxy) · [反馈问题](https://github.com/FanzhouStudio/HexagonProxy/issues) · QQ 群：1102815471
+QQ 群 1102815471
